@@ -1,5 +1,8 @@
-import { SendFetch } from "../Api";
-import { ParseMediaMetaData } from "./parseMediaMetaData";
+import {
+  buildCorsProxyUrl,
+  getEffectiveCorsProxy,
+  ParseMediaMetaData,
+} from "./parseMediaMetaData";
 
 declare const GM_xmlhttpRequest: any;
 
@@ -9,20 +12,141 @@ export interface ExtractedUrlInfo {
   originalInput: string;
 }
 
+export type DirectMediaFormat =
+  | "mp3"
+  | "wav"
+  | "m4a"
+  | "ogg"
+  | "oga"
+  | "opus"
+  | "flac"
+  | "aac"
+  | "weba"
+  | "mp4"
+  | "m3u8"
+  | "webm"
+  | "flv"
+  | "mov"
+  | "m4v"
+  | "mkv"
+  | "audio"
+  | "video";
+
 export interface DirectMediaProbeResult {
   isMedia: boolean;
   type?: "music" | "video";
   duration?: number;
   timedOut?: boolean;
+  /** 实际传给宿站播放器的 URL（按宿站分发规则补齐 #ext=.xxx） */
+  playbackUrl?: string;
+  /** 是否为直播流或持续音频流 */
+  isLive?: boolean;
+  /** 识别到的格式标识 */
+  format?: DirectMediaFormat;
+  /** 探测阶段拿到的 HTTP 元信息（供下游 13.3/13.4 消费） */
+  contentType?: string;
+  contentDisposition?: string;
+  contentLength?: number;
+  /** 明确收到的 HTTP 状态码（如 404/410） */
+  httpStatus?: number;
+  /** 已拉取的 M3U8 文本（供下游 13.3 提取标题，零重复拉取） */
+  m3u8Text?: string;
+}
+
+const SHORT_LINK_HOSTS = new Set([
+  "b23.tv",
+  "www.b23.tv",
+  "163cn.tv",
+  "www.163cn.tv",
+]);
+
+const HEAD_FALLBACK_STATUSES = new Set([403, 404, 405, 501]);
+
+const UNSUPPORTED_MIME_FRAGMENTS = [
+  "dash+xml",
+  "mpeg.dash",
+  "wma",
+  "amr",
+  "monkeys-audio",
+  "x-ape",
+  "audio/ape",
+  "x-dsf",
+  "audio/dsf",
+  "x-dff",
+  "audio/dff",
+  "audio/dsd",
+  "audio/midi",
+  "audio/x-midi",
+  "x-ms-wmv",
+];
+
+function stripQueryAndHash(url: string): string {
+  return url.split("?")[0].split("#")[0];
+}
+
+function parsePositiveInt(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+function extractContentLength(response: Response): number | undefined {
+  // 206 Partial Content 的 Content-Length / X-Proxy-Content-Length 仅是分片长度（如 1 字节），
+  // 只能从 Content-Range 读取数字总量；缺失或为 * 时返回 undefined。
+  if (response.status === 206) {
+    const contentRange = response.headers.get("content-range");
+    if (!contentRange) return undefined;
+    const match = contentRange.match(/\/(\d+)$/);
+    return parsePositiveInt(match?.[1]);
+  }
+  // 响应被代理截断时，Content-Length 是截断后的字节数，只能信任 X-Proxy-Content-Length。
+  const proxyLen = parsePositiveInt(
+    response.headers.get("x-proxy-content-length"),
+  );
+  if (response.headers.get("x-proxy-truncated") === "1") {
+    return proxyLen;
+  }
+  // SCF 函数 URL 网关会改写 HEAD 的 Content-Length 为 0，优先读 X-Proxy-Content-Length。
+  if (proxyLen !== undefined) return proxyLen;
+  return parsePositiveInt(response.headers.get("content-length"));
+}
+
+function isUnsupportedMime(mime: string): boolean {
+  return UNSUPPORTED_MIME_FRAGMENTS.some((frag) => mime.includes(frag));
+}
+
+function inferAudioFormat(mime: string): DirectMediaFormat {
+  if (mime.includes("mpeg") || mime.includes("mp3")) return "mp3";
+  if (mime.includes("opus")) return "opus";
+  if (mime.includes("ogg")) return "ogg";
+  if (mime.includes("flac")) return "flac";
+  if (mime.includes("wav")) return "wav";
+  if (mime.includes("aac")) return "aac";
+  if (mime.includes("mp4") || mime.includes("m4a")) return "m4a";
+  if (mime.includes("webm")) return "weba";
+  return "audio";
+}
+
+function inferVideoFormat(mime: string): DirectMediaFormat {
+  if (mime.includes("mp4")) return "mp4";
+  if (mime.includes("webm")) return "webm";
+  if (mime.includes("quicktime")) return "mov";
+  if (mime.includes("m4v")) return "m4v";
+  if (mime.includes("matroska")) return "mkv";
+  return "video";
 }
 
 export class UrlExtractor {
   /**
-   * 常见音视频扩展名正则
+   * 常见音视频扩展名正则（补齐 .m4v / .opus / .oga，保持排除 .mpd / .wma / .ape / .amr / .dsf / .dff）
    */
   private static audioExtRegex =
-    /\.(mp3|wav|m4a|ogg|flac|aac|weba)(?:[\?#].*)?$/i;
-  private static videoExtRegex = /\.(mp4|m3u8|webm|flv|mov|mkv)(?:[\?#].*)?$/i;
+    /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|weba)$/i;
+  private static videoExtRegex = /\.(mp4|m3u8|webm|flv|mov|m4v|mkv)$/i;
+  private static unsupportedExtRegex = /\.(mpd|wma|ape|amr|dsf|dff)$/i;
+  private static m3u8ExtRegex = /\.m3u8$/i;
 
   /**
    * 从用户输入的 @ 文本中提取 URL 及可能的标题提示
@@ -88,19 +212,70 @@ export class UrlExtractor {
   }
 
   /**
+   * 仅显式白名单短链域名（b23.tv / 163cn.tv）才允许走短链重定向追踪
+   */
+  public static isShortLinkUrl(url: string): boolean {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return SHORT_LINK_HOSTS.has(host);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * 判断是否是显式音频扩展名
    */
   public static isAudioExtension(url: string): boolean {
-    const cleanPath = url.split("?")[0].split("#")[0];
-    return this.audioExtRegex.test(cleanPath);
+    return this.audioExtRegex.test(stripQueryAndHash(url));
   }
 
   /**
    * 判断是否是显式视频扩展名
    */
   public static isVideoExtension(url: string): boolean {
-    const cleanPath = url.split("?")[0].split("#")[0];
-    return this.videoExtRegex.test(cleanPath);
+    return this.videoExtRegex.test(stripQueryAndHash(url));
+  }
+
+  /**
+   * 判断是否是明确不支持的媒体扩展名（.mpd / .wma / .ape / .amr / .dsf / .dff）
+   */
+  public static isUnsupportedExtension(url: string): boolean {
+    return this.unsupportedExtRegex.test(stripQueryAndHash(url));
+  }
+
+  /**
+   * 判断是否是显式 .m3u8 扩展名（大小写不敏感）
+   */
+  public static isM3U8Extension(url: string): boolean {
+    return this.m3u8ExtRegex.test(stripQueryAndHash(url));
+  }
+
+  /**
+   * 按宿站 Utils.getUrlFileType / Utils.mediaType 规则为直链补齐 #ext=.xxx
+   * （原 URL 已含 # 时不覆盖；不使用已证实失效的 #.m3u8 / #.mp3）
+   */
+  public static buildPlaybackUrl(
+    url: string,
+    info: {
+      type: "music" | "video";
+      format?: DirectMediaFormat;
+      hasExplicitExt: boolean;
+    },
+  ): string {
+    if (url.includes("#")) return url;
+
+    if (info.hasExplicitExt) {
+      if (info.format === "opus" || info.format === "oga") {
+        return `${url}#ext=.ogg`;
+      }
+      return url;
+    }
+
+    if (info.format === "m3u8") return `${url}#ext=.m3u8`;
+    if (info.format === "flv") return `${url}#ext=.flv`;
+    if (info.type === "music") return `${url}#ext=.mp3`;
+    return url;
   }
 
   /**
@@ -125,84 +300,282 @@ export class UrlExtractor {
    * 获取当前有效 CORS 代理地址（优先动态环境配置）
    */
   public static getCorsUrl(): string {
-    if (typeof window !== "undefined" && (window as any).iirosemedia?.cors) {
-      return (window as any).iirosemedia.cors;
-    }
-    return SendFetch.cors;
+    return getEffectiveCorsProxy();
   }
 
   /**
-   * 探测直链媒体类型与元数据（带超时时间）
+   * 探测直链媒体类型与元数据（显式扩展名与无扩展名统一共享 8 秒总超时预算）
    */
   public static async probeDirectMedia(
     url: string,
     timeoutMs: number = 8000,
   ): Promise<DirectMediaProbeResult> {
-    // 1. 显式扩展名判断
-    if (this.isAudioExtension(url)) {
-      const duration = await ParseMediaMetaData.getAudioDuration(url);
-      return { isMedia: true, type: "music", duration };
-    }
-    if (this.isVideoExtension(url)) {
-      let duration = 0;
-      if (url.includes(".m3u8")) {
-        duration = await ParseMediaMetaData.getM3U8Duration(url);
-      } else {
-        duration = await ParseMediaMetaData.getVideoDuration(url);
-      }
-      return { isMedia: true, type: "video", duration };
+    // 0. 明确不支持的格式直接拒判，避免落入无后缀探测误放行
+    if (this.isUnsupportedExtension(url)) {
+      return { isMedia: false };
     }
 
-    // 2. 无扩展名直链：发起 HEAD 请求探测 Content-Type
+    const deadline = Date.now() + timeoutMs;
+    const remainingMs = () => Math.max(0, deadline - Date.now());
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
+      const cleanPath = stripQueryAndHash(url);
+
+      // 1. 显式音频扩展名
+      const audioMatch = cleanPath.match(this.audioExtRegex);
+      if (audioMatch) {
+        const format = audioMatch[1].toLowerCase() as DirectMediaFormat;
+        const playbackUrl = this.buildPlaybackUrl(url, {
+          type: "music",
+          format,
+          hasExplicitExt: true,
+        });
+        const meta = await ParseMediaMetaData.probeAudioDuration(url, {
+          timeoutMs: remainingMs(),
+          signal: controller.signal,
+        });
+        if (meta.timedOut || controller.signal.aborted) {
+          return { isMedia: false, timedOut: true };
+        }
+        return {
+          isMedia: true,
+          type: "music",
+          duration: meta.duration,
+          isLive: meta.isLive,
+          playbackUrl,
+          format,
+        };
+      }
+
+      // 2. 显式视频扩展名（.m3u8 大小写不敏感）
+      const videoMatch = cleanPath.match(this.videoExtRegex);
+      if (videoMatch) {
+        const format = videoMatch[1].toLowerCase() as DirectMediaFormat;
+        const playbackUrl = this.buildPlaybackUrl(url, {
+          type: "video",
+          format,
+          hasExplicitExt: true,
+        });
+
+        if (format === "m3u8") {
+          const meta = await ParseMediaMetaData.probeM3U8(url, {
+            timeoutMs: remainingMs(),
+            signal: controller.signal,
+            corsProxy: this.getCorsUrl(),
+          });
+          if (meta.timedOut || controller.signal.aborted) {
+            return { isMedia: false, timedOut: true };
+          }
+          if (meta.httpStatus === 404 || meta.httpStatus === 410) {
+            return { isMedia: false, httpStatus: meta.httpStatus };
+          }
+          return {
+            isMedia: true,
+            type: "video",
+            duration: meta.duration,
+            isLive: meta.isLive,
+            playbackUrl,
+            format: "m3u8",
+            m3u8Text: meta.m3u8Text,
+          };
+        }
+
+        const meta = await ParseMediaMetaData.probeVideoDuration(url, {
+          timeoutMs: remainingMs(),
+          signal: controller.signal,
+        });
+        if (meta.timedOut || controller.signal.aborted) {
+          return { isMedia: false, timedOut: true };
+        }
+        return {
+          isMedia: true,
+          type: "video",
+          duration: meta.duration,
+          isLive: meta.isLive,
+          playbackUrl,
+          format,
+        };
+      }
+
+      // 3. 无扩展名直链：优先 HEAD，遇 403/404/405/501 降级为 Range: bytes=0-0 的 GET
       const cors = this.getCorsUrl();
-      const fullUrl = `${cors}${encodeURIComponent(url)}`;
-      const response = await fetch(fullUrl, {
+      let response = await fetch(buildCorsProxyUrl(url, cors), {
         method: "HEAD",
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
+
+      if (response && HEAD_FALLBACK_STATUSES.has(response.status)) {
+        if (controller.signal.aborted || remainingMs() <= 0) {
+          return { isMedia: false, timedOut: true };
+        }
+        response = await fetch(buildCorsProxyUrl(url, cors, 1), {
+          method: "GET",
+          headers: { Range: "bytes=0-0" },
+          signal: controller.signal,
+        });
+        response.body?.cancel?.().catch(() => {});
+      }
 
       if (!response || !response.ok) {
-        return { isMedia: false };
+        return { isMedia: false, httpStatus: response?.status };
       }
 
-      const contentType = response.headers.get("content-type") || "";
-      if (contentType.startsWith("audio/")) {
-        const duration = await ParseMediaMetaData.getAudioDuration(url);
-        return { isMedia: true, type: "music", duration };
+      const contentType = (response.headers.get("content-type") || "")
+        .split(";")[0]
+        .trim()
+        .toLowerCase();
+      const contentDisposition =
+        response.headers.get("content-disposition") || undefined;
+      const contentLength = extractContentLength(response);
+
+      if (!contentType || isUnsupportedMime(contentType)) {
+        return { isMedia: false, contentType: contentType || undefined };
       }
-      if (
-        contentType.startsWith("video/") ||
-        contentType.includes("mpegurl") ||
-        contentType.includes("m3u8")
-      ) {
-        let duration = 0;
-        if (contentType.includes("mpegurl") || contentType.includes("m3u8")) {
-          duration = await ParseMediaMetaData.getM3U8Duration(url);
-        } else {
-          duration = await ParseMediaMetaData.getVideoDuration(url);
+
+      if (controller.signal.aborted || remainingMs() <= 0) {
+        return { isMedia: false, timedOut: true };
+      }
+
+      // 3a. 无后缀 HLS
+      if (contentType.includes("mpegurl") || contentType.includes("m3u8")) {
+        const playbackUrl = this.buildPlaybackUrl(url, {
+          type: "video",
+          format: "m3u8",
+          hasExplicitExt: false,
+        });
+        const meta = await ParseMediaMetaData.probeM3U8(url, {
+          timeoutMs: remainingMs(),
+          signal: controller.signal,
+          corsProxy: cors,
+        });
+        if (meta.timedOut || controller.signal.aborted) {
+          return { isMedia: false, timedOut: true };
         }
-        return { isMedia: true, type: "video", duration };
+        if (meta.httpStatus === 404 || meta.httpStatus === 410) {
+          return { isMedia: false, httpStatus: meta.httpStatus };
+        }
+        return {
+          isMedia: true,
+          type: "video",
+          duration: meta.duration,
+          isLive: meta.isLive,
+          playbackUrl,
+          format: "m3u8",
+          contentType,
+          contentDisposition,
+          contentLength,
+          m3u8Text: meta.m3u8Text,
+        };
       }
 
-      return { isMedia: false };
+      // 3b. 无后缀 FLV
+      if (contentType === "video/x-flv" || contentType === "video/flv") {
+        const playbackUrl = this.buildPlaybackUrl(url, {
+          type: "video",
+          format: "flv",
+          hasExplicitExt: false,
+        });
+        const meta = await ParseMediaMetaData.probeVideoDuration(url, {
+          timeoutMs: remainingMs(),
+          signal: controller.signal,
+        });
+        if (meta.timedOut || controller.signal.aborted) {
+          return { isMedia: false, timedOut: true };
+        }
+        return {
+          isMedia: true,
+          type: "video",
+          duration: meta.duration,
+          isLive: meta.isLive,
+          playbackUrl,
+          format: "flv",
+          contentType,
+          contentDisposition,
+          contentLength,
+        };
+      }
+
+      // 3c. 无后缀音频
+      if (contentType.startsWith("audio/")) {
+        const format = inferAudioFormat(contentType);
+        const playbackUrl = this.buildPlaybackUrl(url, {
+          type: "music",
+          format,
+          hasExplicitExt: false,
+        });
+        const meta = await ParseMediaMetaData.probeAudioDuration(url, {
+          timeoutMs: remainingMs(),
+          signal: controller.signal,
+        });
+        if (meta.timedOut || controller.signal.aborted) {
+          return { isMedia: false, timedOut: true };
+        }
+        return {
+          isMedia: true,
+          type: "music",
+          duration: meta.duration,
+          isLive: meta.isLive,
+          playbackUrl,
+          format,
+          contentType,
+          contentDisposition,
+          contentLength,
+        };
+      }
+
+      // 3d. 无后缀视频
+      if (contentType.startsWith("video/")) {
+        const format = inferVideoFormat(contentType);
+        const playbackUrl = this.buildPlaybackUrl(url, {
+          type: "video",
+          format,
+          hasExplicitExt: false,
+        });
+        const meta = await ParseMediaMetaData.probeVideoDuration(url, {
+          timeoutMs: remainingMs(),
+          signal: controller.signal,
+        });
+        if (meta.timedOut || controller.signal.aborted) {
+          return { isMedia: false, timedOut: true };
+        }
+        return {
+          isMedia: true,
+          type: "video",
+          duration: meta.duration,
+          isLive: meta.isLive,
+          playbackUrl,
+          format,
+          contentType,
+          contentDisposition,
+          contentLength,
+        };
+      }
+
+      return { isMedia: false, contentType };
     } catch (error: any) {
-      clearTimeout(timeoutId);
-      if (error?.name === "AbortError") {
+      if (
+        controller.signal.aborted ||
+        error?.name === "AbortError" ||
+        error?.name === "TimeoutError"
+      ) {
         return { isMedia: false, timedOut: true };
       }
       return { isMedia: false };
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
   /**
-   * 追踪短链（b23.tv / 163cn.tv）重定向并获取真实目标 URL
+   * 追踪短链（仅限 b23.tv / 163cn.tv）重定向并获取真实目标 URL
    */
   public static async resolveShortUrl(url: string): Promise<string> {
+    if (!this.isShortLinkUrl(url)) {
+      return url;
+    }
+
     // 1. 如果在 Tampermonkey / 油猴环境下运行，首选 GM_xmlhttpRequest（直接绕过任何 CORS 阻断）
     const gmXhr =
       (typeof GM_xmlhttpRequest !== "undefined" ? GM_xmlhttpRequest : null) ||
@@ -246,9 +619,15 @@ export class UrlExtractor {
     }
 
     // 2. 如果是 b23.tv 短链，尝试社区 b23.wtf 直解服务作为轻量兜底
-    if (url.includes("b23.tv/")) {
+    let hostname = "";
+    try {
+      hostname = new URL(url).hostname.toLowerCase();
+    } catch {
+      return url;
+    }
+    if (hostname === "b23.tv" || hostname === "www.b23.tv") {
       try {
-        const wtfUrl = url.replace("b23.tv/", "b23.wtf/");
+        const wtfUrl = url.replace(/b23\.tv\//i, "b23.wtf/");
         const res = await fetch(wtfUrl, { signal: AbortSignal.timeout(4000) });
         if (res.ok) {
           const text = await res.text();
@@ -262,10 +641,10 @@ export class UrlExtractor {
       }
     }
 
-    // 3. 走项目配置的腾讯云 CORS 代理追踪重定向
+    // 3. 走项目配置的腾讯云 CORS 代理追踪重定向（带 maxBytes 保护）
     try {
       const cors = this.getCorsUrl();
-      const targetUrl = `${cors}${encodeURIComponent(url)}`;
+      const targetUrl = buildCorsProxyUrl(url, cors, 65536);
       const res = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
       const html = await res.text();
       // 腾讯云反代 302 时返回的响应体格式为 <a href="目标长链">Found</a>

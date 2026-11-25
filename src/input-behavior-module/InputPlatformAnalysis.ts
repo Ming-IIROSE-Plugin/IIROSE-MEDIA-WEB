@@ -1,13 +1,57 @@
 import { playBilibiliLink } from "../platforms/bilibiliLink";
 import { NetEasePlatform } from "../platforms/NetEasePlatform";
-import { UrlExtractor } from "../tools/UrlExtractor";
+import {
+  type DirectMediaProbeResult,
+  type ExtractedUrlInfo,
+  UrlExtractor,
+} from "../tools/UrlExtractor";
 import { ShowMessage } from "../iirose_func/ShowMessage";
 import { Announce } from "../iirose_func/Socket/Announce";
 import { Media } from "../iirose_func/Socket/Media";
 import { Socket } from "../iirose_func/Socket";
 import { isPanelOpen } from "../listener/panelPresence";
 
+export interface DirectMediaAssemblyInput {
+  extracted: ExtractedUrlInfo;
+  resolvedUrl: string;
+  probeResult: DirectMediaProbeResult;
+}
+
 export class InputPlatformAnalysis {
+  /**
+   * 直链媒体数据统一组装入口（供下游 13.3–13.7 在此承接标题/作者/封面/预览图）
+   * playbackUrl 进 url（可能带 #ext=.xxx），link 保留原始 URL。
+   */
+  public static buildDirectMediaData({
+    extracted,
+    resolvedUrl,
+    probeResult,
+  }: DirectMediaAssemblyInput): MediaData {
+    const filename = UrlExtractor.getFilenameFromUrl(resolvedUrl);
+    const title = extracted.titleHint || filename;
+    const cover = "https://r.iirose.com/i/26/3/6/4/5918-8B.png";
+    const type = probeResult.type || "music";
+    const duration =
+      typeof probeResult.duration === "number" &&
+      Number.isFinite(probeResult.duration) &&
+      probeResult.duration > 0
+        ? Math.round(probeResult.duration)
+        : 0;
+
+    return {
+      type,
+      name: title,
+      singer: "直链播放",
+      cover,
+      link: resolvedUrl,
+      url: probeResult.playbackUrl || resolvedUrl,
+      duration,
+      bitRate: 128,
+      color: "#1e88e5",
+      origin: type === "video" ? "video" : null,
+    };
+  }
+
   /**
    * 输入框 @ 指令解析与分发主入口
    */
@@ -37,8 +81,10 @@ export class InputPlatformAnalysis {
         return;
       }
 
-      // 3. 提取到 URL，先追踪解析可能的短链（163cn.tv, b23.tv）
-      const resolvedUrl = await UrlExtractor.resolveShortUrl(extracted.url);
+      // 3. 仅短链域名（163cn.tv, b23.tv）追踪重定向；普通直链直接跳过，严禁全量 GET
+      const resolvedUrl = UrlExtractor.isShortLinkUrl(extracted.url)
+        ? await UrlExtractor.resolveShortUrl(extracted.url)
+        : extracted.url;
 
       let parsedUrl: URL;
       try {
@@ -84,7 +130,7 @@ export class InputPlatformAnalysis {
         if (await playBilibiliLink(resolvedUrl)) return;
       }
 
-      // 6. 直链媒体探测与处理（支持扩展名及无扩展名探测，限制 8 秒超时）
+      // 6. 直链媒体探测与处理（支持扩展名及无扩展名探测，统一 8 秒超时）
       const probeResult = await UrlExtractor.probeDirectMedia(
         resolvedUrl,
         8000,
@@ -96,22 +142,11 @@ export class InputPlatformAnalysis {
       }
 
       if (probeResult.isMedia) {
-        const filename = UrlExtractor.getFilenameFromUrl(resolvedUrl);
-        const title = extracted.titleHint || filename;
-        const cover = "https://r.iirose.com/i/26/3/6/4/5918-8B.png";
-
-        const mediaData: MediaData = {
-          type: probeResult.type || "music",
-          name: title,
-          singer: "直链播放",
-          cover: cover,
-          link: resolvedUrl,
-          url: resolvedUrl,
-          duration: probeResult.duration || 0,
-          bitRate: 128,
-          color: "#1e88e5",
-          origin: probeResult.type === "video" ? "video" : null,
-        };
+        const mediaData = this.buildDirectMediaData({
+          extracted,
+          resolvedUrl,
+          probeResult,
+        });
 
         const media = new Media();
         const socket = new Socket();

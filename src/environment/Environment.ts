@@ -17,8 +17,8 @@ declare global {
 
 const LOCATION_CACHE_KEY = "imwClientLocation";
 const LOCATION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const CN_CORS = `https://cors-anywhere-cwimzudkuk.cn-shenzhen.fcapp.run/`;
-const GLOBAL_CORS = `https://cors-anywhere-cwimzudkuk.cn-hongkong.fcapp.run/`;
+const CN_CORS = SendFetch.cncors;
+const GLOBAL_CORS = SendFetch.malaysiacors;
 
 type Location = "CN" | "Global";
 

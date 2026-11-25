@@ -1,111 +1,407 @@
+import { SendFetch } from "../Api";
+
+export const LIVE_STREAM_DEFAULT_DURATION = 21600;
+export const DEFAULT_MEDIA_PROBE_TIMEOUT_MS = 8000;
+export const MAX_M3U8_REDIRECT_DEPTH = 3;
+const M3U8_PROXY_MAX_BYTES = 1024 * 1024;
+
+export interface MediaDurationProbeResult {
+  duration: number;
+  isLive: boolean;
+  timedOut: boolean;
+  /** HTTP 状态码（仅 fetch 路径可获得，例如 404 / 410） */
+  httpStatus?: number;
+  /** 非超时但未能读出有效元信息 */
+  failed?: boolean;
+  /** M3U8 播放列表原始文本（经 Master 跳转时合并各层 Master 与最终 Media 文本，供下游 13.3 提取 #EXT-X-MEDIA / #EXTINF 元数据，避免二次请求） */
+  m3u8Text?: string;
+}
+
+export interface MediaProbeOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  corsProxy?: string;
+}
+
+export function getEffectiveCorsProxy(): string {
+  if (typeof window !== "undefined" && window.iirosemedia?.cors) {
+    return window.iirosemedia.cors;
+  }
+  return SendFetch.cors;
+}
+
+export function buildCorsProxyUrl(
+  targetUrl: string,
+  corsProxy: string = getEffectiveCorsProxy(),
+  maxBytes?: number,
+): string {
+  const base = `${corsProxy}${encodeURIComponent(targetUrl)}`;
+  if (maxBytes === undefined) return base;
+  return corsProxy.includes("?") ? `${base}&maxBytes=${maxBytes}` : base;
+}
+
+function isAbortLikeError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: string }).name;
+  return name === "AbortError" || name === "TimeoutError";
+}
+
+function extractMasterStreamUri(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line.startsWith("#EXT-X-STREAM-INF")) continue;
+    for (let j = i + 1; j < lines.length; j++) {
+      const candidate = lines[j].trim();
+      if (!candidate || candidate.startsWith("#")) continue;
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function sumExtInfDuration(text: string): number {
+  let total = 0;
+  const lines = text.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith("#EXTINF:")) continue;
+    const durationPart = line.substring(8).split(",")[0];
+    const d = parseFloat(durationPart);
+    if (Number.isFinite(d) && d > 0) {
+      total += d;
+    }
+  }
+  return total;
+}
+
+interface M3U8FetchOutcome {
+  ok: boolean;
+  text?: string;
+  baseUrl?: string;
+  status?: number;
+  timedOut?: boolean;
+}
+
 export class ParseMediaMetaData {
   /**
-   * 前端版：获取 m3u8 总时长
+   * 富探测：解析 m3u8 时长与直播态（直连失败回退 SCF 代理、Master ≤3 层、无 ENDLIST 判直播 21600s）
+   */
+  public static async probeM3U8(
+    url: string,
+    options: MediaProbeOptions = {},
+  ): Promise<MediaDurationProbeResult> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_MEDIA_PROBE_TIMEOUT_MS;
+    if (options.signal?.aborted || timeoutMs <= 0) {
+      return { duration: 0, isLive: false, timedOut: true };
+    }
+
+    const corsProxy = options.corsProxy ?? getEffectiveCorsProxy();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    try {
+      return await this.walkM3U8(
+        url,
+        0,
+        new Set<string>(),
+        controller.signal,
+        corsProxy,
+      );
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onExternalAbort);
+    }
+  }
+
+  private static async fetchM3U8Text(
+    url: string,
+    signal: AbortSignal,
+    corsProxy: string,
+  ): Promise<M3U8FetchOutcome> {
+    if (signal.aborted) return { ok: false, timedOut: true };
+
+    // 1. 优先直连
+    try {
+      const directRes = await fetch(url, { signal });
+      if (directRes.ok) {
+        const text = await directRes.text();
+        return {
+          ok: true,
+          text,
+          baseUrl: directRes.url || url,
+        };
+      }
+      if (directRes.status === 404 || directRes.status === 410) {
+        return { ok: false, status: directRes.status };
+      }
+    } catch (err) {
+      if (signal.aborted || isAbortLikeError(err)) {
+        return { ok: false, timedOut: true };
+      }
+      // CORS 阻断或网络异常：回退 SCF 代理
+    }
+
+    if (signal.aborted) return { ok: false, timedOut: true };
+
+    // 2. 回退 CORS 代理
+    try {
+      const proxyUrl = buildCorsProxyUrl(url, corsProxy, M3U8_PROXY_MAX_BYTES);
+      const proxyRes = await fetch(proxyUrl, { signal });
+      if (proxyRes.ok) {
+        if (proxyRes.headers?.get?.("x-proxy-truncated") === "1") {
+          return { ok: false };
+        }
+        const text = await proxyRes.text();
+        return {
+          ok: true,
+          text,
+          baseUrl: url,
+        };
+      }
+      return { ok: false, status: proxyRes.status };
+    } catch (err) {
+      if (signal.aborted || isAbortLikeError(err)) {
+        return { ok: false, timedOut: true };
+      }
+      return { ok: false };
+    }
+  }
+
+  private static async walkM3U8(
+    url: string,
+    depth: number,
+    visited: Set<string>,
+    signal: AbortSignal,
+    corsProxy: string,
+    collectedTexts: string[] = [],
+  ): Promise<MediaDurationProbeResult> {
+    if (signal.aborted) {
+      return { duration: 0, isLive: false, timedOut: true };
+    }
+    if (visited.has(url)) {
+      return { duration: 0, isLive: false, timedOut: false, failed: true };
+    }
+    visited.add(url);
+
+    const fetched = await this.fetchM3U8Text(url, signal, corsProxy);
+    if (fetched.timedOut || signal.aborted) {
+      return { duration: 0, isLive: false, timedOut: true };
+    }
+    if (!fetched.ok || typeof fetched.text !== "string") {
+      return {
+        duration: 0,
+        isLive: false,
+        timedOut: false,
+        httpStatus: fetched.status,
+        failed: true,
+      };
+    }
+
+    const text = fetched.text;
+
+    // 1. Master Playlist：精确取 #EXT-X-STREAM-INF 后下一条非注释 URI，限制递归深度 ≤ 3 层
+    if (/^#EXT-X-STREAM-INF\b/m.test(text)) {
+      if (depth >= MAX_M3U8_REDIRECT_DEPTH) {
+        return { duration: 0, isLive: false, timedOut: false, failed: true };
+      }
+      const subUri = extractMasterStreamUri(text);
+      if (!subUri) {
+        return { duration: 0, isLive: false, timedOut: false, failed: true };
+      }
+      let fullSubUrl: string;
+      try {
+        fullSubUrl = new URL(subUri, fetched.baseUrl || url).href;
+      } catch {
+        return { duration: 0, isLive: false, timedOut: false, failed: true };
+      }
+      return this.walkM3U8(
+        fullSubUrl,
+        depth + 1,
+        visited,
+        signal,
+        corsProxy,
+        [...collectedTexts, text],
+      );
+    }
+
+    // 2. Media Playlist：区分 VOD 与直播流
+    const isVod =
+      /^#EXT-X-ENDLIST\b/m.test(text) ||
+      /^#EXT-X-PLAYLIST-TYPE\s*:\s*VOD\b/im.test(text);
+    const hasMediaTags =
+      /^#EXTINF:/m.test(text) ||
+      /^#EXT-X-TARGETDURATION:/m.test(text) ||
+      /^#EXT-X-MEDIA-SEQUENCE:/m.test(text);
+    const combinedText =
+      collectedTexts.length > 0 ? [...collectedTexts, text].join("\n") : text;
+
+    if (isVod) {
+      const total = sumExtInfDuration(text);
+      const duration = total > 0 ? Math.max(1, Math.round(total)) : 0;
+      return {
+        duration,
+        isLive: false,
+        timedOut: false,
+        m3u8Text: combinedText,
+      };
+    }
+
+    if (hasMediaTags) {
+      // 缺少 #EXT-X-ENDLIST 且非 VOD 声明：判定为直播流，按 6 小时上限不累加滑动窗口
+      return {
+        duration: LIVE_STREAM_DEFAULT_DURATION,
+        isLive: true,
+        timedOut: false,
+        m3u8Text: combinedText,
+      };
+    }
+
+    return { duration: 0, isLive: false, timedOut: false, failed: true };
+  }
+
+  /**
+   * 兼容旧签名：获取 m3u8 总时长（秒；直播返回 21600，失败返回 0）
    */
   public static async getM3U8Duration(url: string): Promise<number> {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      if (!response.ok) return 0;
-
-      const text = await response.text();
-
-      // 1. 判断是否是二级嵌套索引 (Master Playlist)
-      if (text.includes("#EXT-X-STREAM-INF")) {
-        const lines = text.split("\n");
-        let subUrl = "";
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i].includes(".m3u8")) {
-            subUrl = lines[i].trim();
-            break;
-          }
-        }
-
-        if (subUrl) {
-          // 拼接绝对路径
-          const fullSubUrl = subUrl.startsWith("http")
-            ? subUrl
-            : new URL(subUrl, url).href;
-          return await this.getM3U8Duration(fullSubUrl);
-        }
-      }
-
-      // 2. 累加时长
-      return this.processM3U8Text(text);
+      const result = await this.probeM3U8(url);
+      return result.duration;
     } catch (e) {
       console.error("解析m3u8时长失败", e);
       return 0;
     }
   }
 
-  private static processM3U8Text(text: string): number {
-    let total = 0;
-    const lines = text.split("\n");
-    for (const line of lines) {
-      if (line.startsWith("#EXTINF:")) {
-        // 处理类似 #EXTINF:10.000, 或 #EXTINF:9.082
-        const durationPart = line.substring(8).split(",")[0];
-        const d = parseFloat(durationPart);
-        if (!isNaN(d)) total += d;
-      }
+  private static probeMediaElement(
+    tag: "audio" | "video",
+    url: string,
+    options: MediaProbeOptions = {},
+  ): Promise<MediaDurationProbeResult> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_MEDIA_PROBE_TIMEOUT_MS;
+    if (options.signal?.aborted || timeoutMs <= 0) {
+      return Promise.resolve({ duration: 0, isLive: false, timedOut: true });
     }
-    return total;
+
+    return new Promise((resolve) => {
+      const el = document.createElement(tag);
+      el.muted = true;
+      el.preload = "metadata";
+
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const cleanup = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        options.signal?.removeEventListener("abort", onAbort);
+        el.onloadedmetadata = null;
+        el.onerror = null;
+        try {
+          el.pause?.();
+        } catch {
+          /* jsdom ignore */
+        }
+        el.removeAttribute("src");
+        try {
+          el.load?.();
+        } catch {
+          /* jsdom ignore */
+        }
+      };
+
+      const settle = (result: MediaDurationProbeResult) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      const onAbort = () => {
+        settle({ duration: 0, isLive: false, timedOut: true });
+      };
+
+      el.onloadedmetadata = () => {
+        const rawDuration = el.duration;
+        if (rawDuration === Infinity) {
+          settle({
+            duration: LIVE_STREAM_DEFAULT_DURATION,
+            isLive: true,
+            timedOut: false,
+          });
+          return;
+        }
+        if (Number.isFinite(rawDuration) && rawDuration > 0) {
+          settle({
+            duration: Math.max(1, Math.round(rawDuration)),
+            isLive: false,
+            timedOut: false,
+          });
+          return;
+        }
+        settle({ duration: 0, isLive: false, timedOut: false, failed: true });
+      };
+
+      el.onerror = () => {
+        console.error(
+          tag === "audio" ? "解析音频时长失败" : "解析视频时长失败",
+          url,
+        );
+        settle({ duration: 0, isLive: false, timedOut: false, failed: true });
+      };
+
+      timer = setTimeout(() => {
+        settle({ duration: 0, isLive: false, timedOut: true });
+      }, timeoutMs);
+
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      el.src = url;
+    });
   }
 
   /**
-   * 前端版：获取普通音频文件 (MP3/OGG/WAV) 的时长
+   * 富探测：获取普通音频或持续音频流的时长与直播态（Infinity 判直播 21600s，超时清理 src）
    */
-  public static getAudioDuration = (url: string): Promise<number> => {
-    return new Promise((resolve) => {
-      const audio = new Audio();
+  public static probeAudioDuration(
+    url: string,
+    options?: MediaProbeOptions,
+  ): Promise<MediaDurationProbeResult> {
+    return this.probeMediaElement("audio", url, options);
+  }
 
-      // 这一步很关键：静音并尝试仅加载元数据
-      audio.muted = true;
-      audio.preload = "metadata";
-      audio.src = url;
+  /**
+   * 富探测：获取普通视频或持续视频流的时长与直播态（超时清理 src）
+   */
+  public static probeVideoDuration(
+    url: string,
+    options?: MediaProbeOptions,
+  ): Promise<MediaDurationProbeResult> {
+    return this.probeMediaElement("video", url, options);
+  }
 
-      // 当元数据加载完成时获取时长
-      audio.onloadedmetadata = () => {
-        const duration = audio.duration;
-        // 清理对象释放内存
-        audio.src = "";
-        audio.load();
-        resolve(isNaN(duration) ? 0 : duration);
-      };
-
-      // 如果加载出错
-      audio.onerror = () => {
-        console.error("解析音频时长失败", url);
-        resolve(0);
-      };
-
-      // 设置超时，防止某些链接由于 CORS 或响应慢挂死
-      setTimeout(() => resolve(0), 10000);
-    });
+  /**
+   * 兼容旧签名：获取普通音频文件 (MP3/OGG/WAV) 的时长
+   */
+  public static getAudioDuration = async (
+    url: string,
+    options?: MediaProbeOptions,
+  ): Promise<number> => {
+    const result = await ParseMediaMetaData.probeAudioDuration(url, options);
+    return result.duration;
   };
 
   /**
-   * 前端版：获取普通视频文件 (MP4/WebM) 的时长
+   * 兼容旧签名：获取普通视频文件 (MP4/WebM) 的时长
    */
-  public static getVideoDuration = (url: string): Promise<number> => {
-    return new Promise((resolve) => {
-      const video = document.createElement("video");
-      video.muted = true;
-      video.preload = "metadata";
-      video.src = url;
-
-      video.onloadedmetadata = () => {
-        const duration = video.duration;
-        video.src = "";
-        video.load();
-        resolve(isNaN(duration) ? 0 : duration);
-      };
-
-      video.onerror = () => {
-        console.error("解析视频时长失败", url);
-        resolve(0);
-      };
-
-      setTimeout(() => resolve(0), 10000);
-    });
+  public static getVideoDuration = async (
+    url: string,
+    options?: MediaProbeOptions,
+  ): Promise<number> => {
+    const result = await ParseMediaMetaData.probeVideoDuration(url, options);
+    return result.duration;
   };
 }

@@ -29,6 +29,8 @@ export class Media {
     };
 
     function durationToText(duration: number) {
+      if (!Number.isFinite(duration) || duration <= 0) return "";
+      duration = Math.round(duration);
       const secondsInMinute = 60;
       const secondsInHour = secondsInMinute * 60;
       const secondsInDay = secondsInHour * 24;
