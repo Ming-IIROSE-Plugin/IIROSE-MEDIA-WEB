@@ -3,7 +3,7 @@ title: '真站摸底：直链格式、6 小时直播表现、代理能力与封�
 type: 'chore'
 ticket: 1
 created: '2026-11-25'
-status: 'built'
+status: done
 baseline_revision: '82c32f749a0d12dad0c475d6fcd0e383c79057a5'
 route: 'full'
 route_source: 'auto'

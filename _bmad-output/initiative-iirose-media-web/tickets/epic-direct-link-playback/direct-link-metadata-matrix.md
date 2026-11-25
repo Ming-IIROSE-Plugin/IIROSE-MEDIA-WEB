@@ -70,7 +70,7 @@
      - **MP4 / M4A / MOV / M4V**：解析 ISO BMFF `moov → udta → meta → ilst`（`©nam` 标题、`©ART` 歌手），并读取 `mvhd` 作为时长兜底；若 `moov` 在文件尾，尝试尾部 `Range` 读取。
      - **FLAC**：解析 `METADATA_BLOCK_VORBIS_COMMENT`（`TITLE`、`ARTIST`、`ALBUM`）与 `STREAMINFO`（精确时长与采样率兜底）。
      - **OGG / OGA / OPUS**：解析首页/第二页 Vorbis/Opus Comment（`TITLE`、`ARTIST`、`ALBUM`）。
-     - 预留可选封面字节提取钩子（`APIC` / `covr` / `PICTURE`），供 Entry 1 结论确定后按需接入，不改变本 epic 首批的封面传输逻辑。
+     - 预留内嵌封面字节提取钩子（`APIC` / `covr` / `PICTURE`，对应 MP3 / M4A / FLAC），由 Entry 7 消费实现聊天卡片真预览图（Entry 4 本身不改变封面传输）。
 3. **HTTP 响应头与 URL 参数（Entry 3）**
    - 读取探测阶段透传出的 `Content-Disposition`：`filename*`（RFC 5987 UTF-8 解码）优先，其次 `filename`。
    - URL query 常见文件名参数：`response-content-disposition`、`filename`、`attname`、`name`、`title`（过滤无意义随机串）。
@@ -98,10 +98,10 @@
    - **明确超时（>8 秒）**：弹出「直链媒体探测超时，请检查链接有效性」并中止，不发坏点播。
    - **显式扩展名非超时探测失败**（如目标站无 CORS 头导致元数据/头探测被拒，但链接本身可由宿站播放器直接起播）：保留点播能力，时长按 `0`、标题按路径/用户输入兜底继续发送（除非明确拿到 HTTP 404/410 无效资源）。
    - **无扩展名直链非超时失败或非媒体（如 HTML / 404）**：保持既有契约，原样透传放行至宿站原生输入处理，不弹窗也不抛错。
-3. **CORS 代理能力与无扩展名探测降级**：
-   - 先经 Entry 1 核实 `window.iirosemedia.cors`（阿里云 FC）与 `cloud/cors-anywhere`（腾讯 SCF 广州/香港）对 `HEAD`、`OPTIONS` 预检、`Range` 请求头、`Access-Control-Expose-Headers`（`Content-Disposition`、`Content-Range`）及上游忽略 `Range` 返回 `200 OK` 时的字节上限保护；
-   - 若现有代理不满足，由 Entry 2 统一修复代理路由与 `cloud/cors-anywhere/app.js`（并按 `docs/deployment/tencent-cloud-functions.md` 手动部署至广州与香港两个节点）；
-   - 无扩展名直链优先 `HEAD`，上游返回 403/404/405/501 时降级为 `Range: bytes=0-0` 的 `GET`，不拉取大响应体。
+3. **CORS 代理能力与无扩展名探测降级（已由 Entry 1 锁定）**：
+   - Entry 1 已实测证实阿里云 FC 双节点完全失效，且腾讯 SCF 双节点存在网关漂移与 `HEAD`/`200` 缓冲缺陷（详见 §5.3.3）；
+   - 由 Entry 2 切离阿里云 FC、按 §5.3.3 改造清单更新 `cloud/cors-anywhere/app.js` 并按 `docs/deployment/tencent-cloud-functions.md` 手动部署至广州与香港两节点；
+   - 无扩展名直链优先 `HEAD`（优先读 `X-Proxy-Content-Length`），上游返回 403/404/405/501 时降级为 `Range: bytes=0-0` 的 `GET`，不拉取大响应体。
 4. **M3U8 探测加固**：
    - 大小写不敏感匹配 `.m3u8`；先直连，失败（含 CORS 阻断）时回退有效 CORS 代理；
    - Master Playlist 精确解析 `#EXT-X-STREAM-INF` 紧随的下一条非注释 URI，限制最大递归深度为 3 层防循环；
@@ -161,12 +161,11 @@
 
 **宿站既有图床只读调研（未发真实上传请求）**：
 - 页面已暴露聊天传图能力：`Utils.uploadImg(blob, cb)` → `POST https://f.iirose.com/lib/php/system/file_upload.php`（`FormData`：`i = uid`、`f[] = Blob`），返回后缀拼 `Constant.URL.uploadedPrefixImg`（`http://r.iirose.com/`，亦支持 `https://`）；上限 `Constant.Assets.uploadSizeLimitImg = 20,971,008`（约 20 MB），支持 `jpg/jpeg/png/gif/bmp/webp/jfif/apng/avif`；另提供 `Utils.service.uploadUrlImg`（经 `f.iirose.com/lib/php/function/loadImgEdit.php` 转存）。
-- **结论与架构权衡（供维护者拍板）**：
+- **结论与已拍板路线（2026-11-25 维护者选定路线 A）**：
   - **`blob:` 明确不可行**（跨端必破、重载必破、播放侧必破）。
-  - 若未来增补「真预览图提取」故事，有两条路线可供维护者二选一：
-    1. **仅聊天卡片用小体积 `data:image/webp;base64`（建议 DataURL 传输长度 ≤ 8–10 KiB，约 6–7.5 KiB 解码后 WebP，如 128–160px）+ `&1` 播放头像回退自设计默认 HTTPS 封面**：零上传、无宿站存储/政策风险，且实测可过重载并在房间他人处可见；缺点是卡片封面与侧栏/歌单头像不一致，且会略微增大房间聊天历史体积。
-    2. **调用宿站既有 `Utils.uploadImg` 转存缩略图拿 `https://r.iirose.com/...`**：卡片 + `#shareMediaAvatar` + 歌单三处完全一致；缺点是每次点播自动写宿站文件服务器，存在频控/站方合规风险，且多一跳网络延迟与失败回退路径。
-  - **在当前 Epic 首批（13.2–13.5）**：保持「自设计三态默认 HTTPS 封面（Entry 5）+ 容器解析预留封面钩子（Entry 4）」不变，不阻塞主线。
+  - 两条候选路线对比后，**维护者已拍板采用路线 A 并纳入本 epic（`R7` / Entry 7）**：
+    1. **路线 A（已选定 · 仅卡片 ≤ 10 KiB WebP DataURL + 播放侧三态默认 HTTPS 封面）**：零上传、无宿站存储/频控/合规风险，实测聊天卡片在当次与整页重载后均正常展示，播放头像与歌单继续使用 Entry 5 的三态默认 HTTPS 封面确保永不破图；提取失败、无 CORS 或超限时卡片平滑回退默认 HTTPS 封面。
+    2. **路线 B（已放弃 · 调宿站 `Utils.uploadImg` 转存 `r.iirose.com`）**：虽可令卡片与播放头像一致，但每次点播自动写宿站文件服务器存在频控与站方合规风险，决定不采用。
 
 #### 2. 真预览图提取可行性与耗时
 
@@ -235,11 +234,15 @@
 - **表现**：服务端原样接受 `d: 21600`（无截断），客户端进度栏正常显示 `0:04/6:00:00` → `7:07/6:00:00`（`Utils.timeFormater(21600) === "6:00:00"`），进度条正常递增。
 - **队列阻塞实证**：直播流播放期间紧接点播 10s 普通 MP4（`SPIKE-FOLLOWUP-AFTER-6H`），**后续点播不会抢占，而是被服务端排入房间歌单队尾**（`socket.send("%")` 查得 `~10>SPIKE-FOLLOWUP-AFTER-6H...`，前台持续停留在 6 小时直播流超 7 分钟未切走）。
 - **解除方式**：点播者在公屏发宿站原生 `cut` / `cut all` 后服务端立即广播 `","` 切除直播流并释放队列；非点播者需 3 人投票切歌。
-- **交接与复核提示**：6 小时（`21600s`）与 12 小时在宿站服务端排队机制上完全一致（只是无人切歌时的占房上限减半）。建议维持维护者已定的 6 小时上限并在副标题明确标注「直播 · {主域名}」提醒房友按需 `cut`，或由维护者结合实测决定是否缩短默认值 / 暴露配置项。
+- **交接与锁定决策（2026-11-25）**：6 小时（`21600s`）与 12 小时在宿站服务端排队机制上一致（占房上限减半）；维护者确认维持 **6 小时上限**，由 Entry 3 在副标题明确标注「直播 · {主域名}」提醒房友按需 `cut`。
 
-#### 5. 下游交接边界总览
+#### 5. 下游交接边界总览（含 2026-11-25 路线 A 重切）
 - **Entry 2（13.2）**：切离死掉的阿里云 FC，修复并双节点部署 `cloud/cors-anywhere/app.js`（`OPTIONS` 短路、必须透出 `X-Proxy-Content-Length`、`Expose-Headers` 补齐、200 全量缓冲上限保护）；更新 `UrlExtractor` 扩展名正则（保持排除 `.mpd`，新增 `.m4v`/`.opus`/`.oga`），实现无扩展名探测及 `#ext=.xxx` 尾缀补齐（含对 `.opus`/`.oga` 发 `&1` 时追加 `#ext=.ogg`）。
-- **Entry 3（13.3）**：`Content-Disposition` 文本元数据解析须忽略 SCF 函数 URL 网关注入的裸 `attachment`（无 `filename`/`filename*`）。
-- **Entry 4（13.4）**：二进制容器头部 `Range`（≤ 256 KB）解析实测可行且 CPU < 0.5 ms，按既有计划保留可选封面钩子。
-- **Entry 5（13.5）**：自设计三态默认 HTTPS 封面方案不变（且是当前唯一在卡片、侧栏头像、房间歌单三处全部一致可用的无上传方案）。
-- **是否增补「真预览图提取」故事**：待维护者审阅 §5.3 第 1–2 项后拍板（在「仅卡片内嵌 ≤10 KiB DataURL 传输长度 `data:` WebP + 播放头像默认 HTTPS」与「复用宿站 `Utils.uploadImg` 全链路 HTTPS」或「暂不提取」之间择一）。
+- **Entry 3（13.3）**：`Content-Disposition` 文本元数据解析须忽略 SCF 函数 URL 网关注入的裸 `attachment`（无 `filename`/`filename*`）；直播流副标题明确标注「直播 · {主域名}」。
+- **Entry 4（13.4）**：二进制容器头部 `Range`（≤ 256 KB）解析实测可行且 CPU < 0.5 ms，按计划向 Entry 7 暴露 MP3（`APIC`）/ M4A（`covr`）/ FLAC（`PICTURE`）内嵌封面字节钩子。
+- **Entry 5（13.5）**：自设计三态默认 HTTPS 封面落地（用于播放头像、房间歌单、以及 Entry 7 提取失败/不支持时的聊天卡片兜底）。
+- **Entry 7（13.7 · 路线 A 聊天卡片真预览图提取规格）**：
+  - **双封面分流**：`MediaData` 或发包层支持「聊天卡片封面 `cardCover`」与「播放报文/歌单封面 `cover`（恒为 Entry 5 三态默认 HTTPS 封面）」分离，严禁把 `data:`/`blob:` 传入 `&1`。
+  - **支持范围**：音频内嵌封面（MP3 `APIC` / M4A `covr` / FLAC `PICTURE`，复用 Entry 4 钩子）；视频抽帧（有 CORS 头的 MP4 / WebM / HLS VOD 与直播，复用宿站 `Hls`；**无 CORS 视频一律跳过不走代理抽帧**）。
+  - **压缩达标 ≤ 10 KiB DataURL 传输长度（`dataUrl.length <= 10240`）**：因实测 320×180 q=0.75 会到 13–15 KiB，默认缩至 ≤ 160px 宽（1:1 裁切或保持比例，适配聊天卡片小方块）并按质量/尺寸阶梯降档（如 160px q=0.72 → q=0.55 → 128px q=0.50 → 96px q=0.45）直至 `<= 10240` 字符，仍超限或编码失败则回退默认 HTTPS 封面。
+  - **非黑帧与短超时保护**：点播视频优先尝试 seek 至 `min(2, duration * 0.1)` 秒（或 1 秒）避开 0 秒黑场，直播 HLS 取首个可用解码帧；抽帧/压缩总预算独立封顶 **≤ 3 秒**（且不超过整体 8 秒剩余预算），超时立即清理临时 `<video>`/`Hls` 实例并静默回退默认 HTTPS 封面，绝不阻塞点播。
