@@ -138,6 +138,137 @@ function inferVideoFormat(mime: string): DirectMediaFormat {
   return "video";
 }
 
+const HTTP_URL_REGEX =
+  /https?:\/\/[^\s"'<>\u4e00-\u9fa5\)\]\}（）《》【】“”‘’，。！？：]+/gi;
+
+const KNOWN_DOMAIN_URL_REGEX =
+  /(?:www\.)?(?:bilibili\.com|b23\.tv|music\.163\.com|163cn\.tv)[^\s"'<>\u4e00-\u9fa5\)\]\}（）《》【】“”‘’，。！？：]+/gi;
+
+const TRAILING_URL_PUNCT_REGEX =
+  /[\)\]\}\>,\.;（）《》【】“”‘’，。！？：]+$/;
+
+const BRACKET_PAIRS: ReadonlyArray<[string, string]> = [
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+  ["<", ">"],
+  ["（", "）"],
+  ["【", "】"],
+  ["《", "》"],
+  ["「", "」"],
+  ["『", "』"],
+];
+
+const OPENING_TO_CLOSING = new Map(BRACKET_PAIRS);
+const CLOSING_TO_OPENING = new Map(BRACKET_PAIRS.map(([o, c]) => [c, o]));
+
+function countChar(str: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === ch) count++;
+  }
+  return count;
+}
+
+function cleanNaturalTitleSegment(rawSegment: string): string {
+  let s = rawSegment.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+
+  let changed = true;
+  while (changed && s.length > 0) {
+    changed = false;
+
+    const strippedEdges = s
+      .replace(/^[\s,:;.|/\\\-—–~·•'"“”‘’、，。；：]+/, "")
+      .replace(/[\s,:;.|/\\\-—–~·•'"“”‘’、，。；：]+$/, "");
+    if (strippedEdges !== s) {
+      s = strippedEdges;
+      changed = true;
+      continue;
+    }
+
+    const first = s[0];
+    const last = s[s.length - 1];
+    if (CLOSING_TO_OPENING.has(first)) {
+      // 开头出现闭合括号必然未配对，先于计数失衡检查直接剥离
+      s = s.slice(1).trim();
+      changed = true;
+      continue;
+    }
+    if (OPENING_TO_CLOSING.has(last)) {
+      // 结尾出现开启括号必然未配对，先于计数失衡检查直接剥离
+      s = s.slice(0, -1).trim();
+      changed = true;
+      continue;
+    }
+
+    const matchingCloseForFirst = OPENING_TO_CLOSING.get(first);
+    if (
+      matchingCloseForFirst &&
+      countChar(s, first) > countChar(s, matchingCloseForFirst)
+    ) {
+      s = s.slice(1).trim();
+      changed = true;
+      continue;
+    }
+
+    const matchingOpenForLast = CLOSING_TO_OPENING.get(last);
+    if (
+      matchingOpenForLast &&
+      countChar(s, last) > countChar(s, matchingOpenForLast)
+    ) {
+      s = s.slice(0, -1).trim();
+      changed = true;
+      continue;
+    }
+  }
+
+  return /[\p{L}\p{N}]/u.test(s) ? s : "";
+}
+
+function collectUrlSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  const addMatches = (regex: RegExp) => {
+    regex.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(text)) !== null) {
+      const cleaned = m[0].replace(TRAILING_URL_PUNCT_REGEX, "");
+      if (!cleaned) continue;
+      const start = m.index;
+      const end = start + cleaned.length;
+      if (!spans.some((existing) => start < existing.end && end > existing.start)) {
+        spans.push({ start, end });
+      }
+    }
+  };
+  addMatches(HTTP_URL_REGEX);
+  addMatches(KNOWN_DOMAIN_URL_REGEX);
+  spans.sort((a, b) => a.start - b.start);
+  return spans;
+}
+
+function extractNaturalTitleHint(raw: string): string | undefined {
+  const spans = collectUrlSpans(raw);
+  if (spans.length === 0) return undefined;
+
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start > cursor) {
+      const cleaned = cleanNaturalTitleSegment(raw.slice(cursor, span.start));
+      if (cleaned) parts.push(cleaned);
+    }
+    cursor = span.end;
+  }
+  if (cursor < raw.length) {
+    const cleaned = cleanNaturalTitleSegment(raw.slice(cursor));
+    if (cleaned) parts.push(cleaned);
+  }
+
+  const joined = parts.join(" ").trim();
+  return joined || undefined;
+}
+
 export class UrlExtractor {
   /**
    * 常见音视频扩展名正则（补齐 .m4v / .opus / .oga，保持排除 .mpd / .wma / .ape / .amr / .dsf / .dff）
@@ -157,58 +288,66 @@ export class UrlExtractor {
     const raw = input.slice(1).trim();
     if (!raw) return null;
 
-    // 尝试从分享文案中提取标题线索（如【标题】或《歌名》或 分享歌单: xxx）
-    let titleHint: string | undefined;
-    const btitleMatch = raw.match(/【([^】]+)】/);
-    if (btitleMatch) {
-      titleHint = btitleMatch[1].replace(/#.*$/, "").trim();
+    // 1. 优先匹配带协议的 http/https URL，其次匹配未带协议的知名域名 URL
+    let url: string | null = null;
+    HTTP_URL_REGEX.lastIndex = 0;
+    const urlMatch = HTTP_URL_REGEX.exec(raw);
+    if (urlMatch) {
+      url = urlMatch[0].replace(TRAILING_URL_PUNCT_REGEX, "");
     } else {
-      const neteaseSongMatch = raw.match(/《([^》]+)》/);
-      if (neteaseSongMatch) {
-        titleHint = neteaseSongMatch[1].trim();
-      } else {
-        const playlistMatch = raw.match(/分享歌单:\s*([^https?:]+)/i);
-        if (playlistMatch) {
-          titleHint = playlistMatch[1].trim();
+      KNOWN_DOMAIN_URL_REGEX.lastIndex = 0;
+      const domainMatch = KNOWN_DOMAIN_URL_REGEX.exec(raw);
+      if (domainMatch) {
+        url = domainMatch[0].replace(TRAILING_URL_PUNCT_REGEX, "");
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+          url = `https://${url}`;
         }
       }
     }
 
-    // 1. 优先匹配带协议的 http/https URL
-    const urlMatch = raw.match(
-      /https?:\/\/[^\s"'<>\u4e00-\u9fa5\)\]\}（）《》【】“”‘’，。！？：]+/i,
-    );
-    if (urlMatch) {
-      let url = urlMatch[0];
-      // 清理末尾可能误匹配的中英文标点符号
-      url = url.replace(/[\)\]\}\>,\.;（）《》【】“”‘’，。！？：]+$/, "");
-      return {
-        url,
-        titleHint,
-        originalInput: input,
-      };
-    }
+    if (!url) return null;
 
-    // 2. 匹配未带协议但以知名域名开头的 URL（如 bilibili.com/... 或 music.163.com/...）
-    const domainMatch = raw.match(
-      /(?:www\.)?(?:bilibili\.com|b23\.tv|music\.163\.com|163cn\.tv)[^\s"'<>\u4e00-\u9fa5\)\]\}（）《》【】“”‘’，。！？：]+/i,
-    );
-    if (domainMatch) {
-      let url = domainMatch[0].replace(
-        /[\)\]\}\>,\.;（）《》【】“”‘’，。！？：]+$/,
-        "",
-      );
-      if (!url.startsWith("http://") && !url.startsWith("https://")) {
-        url = `https://${url}`;
+    // 2. 优先保留显式结构化标题线索（【标题】、《歌名》、分享歌单: xxx），其余提取自然前后缀标题
+    let titleHint: string | undefined;
+    let naturalSource = raw;
+    const isValidStructuredCandidate = (candidate: string): boolean =>
+      candidate.length > 0 && collectUrlSpans(candidate).length === 0;
+
+    const btitleMatch = raw.match(/【([^】]+)】/);
+    if (btitleMatch) {
+      const candidate = btitleMatch[1].replace(/#.*$/, "").trim();
+      if (isValidStructuredCandidate(candidate)) titleHint = candidate;
+    }
+    if (!titleHint) {
+      const neteaseSongMatch = raw.match(/《([^》]+)》/);
+      if (neteaseSongMatch) {
+        const candidate = neteaseSongMatch[1].trim();
+        if (isValidStructuredCandidate(candidate)) titleHint = candidate;
       }
-      return {
-        url,
-        titleHint,
-        originalInput: input,
-      };
+    }
+    if (!titleHint) {
+      const playlistMatch = raw.match(
+        /分享歌单[:：]\s*(.*?)(?=\s*(?:https?:\/\/|(?:www\.)?(?:bilibili\.com|b23\.tv|music\.163\.com|163cn\.tv)\b)|$)/i,
+      );
+      if (playlistMatch) {
+        const candidate = playlistMatch[1].trim();
+        if (isValidStructuredCandidate(candidate)) {
+          titleHint = candidate;
+        } else if (!candidate) {
+          // 裸「分享歌单:」紧跟 URL 且无歌单名时，避免回退自然标题把「分享歌单」当标题
+          naturalSource = raw.replace(playlistMatch[0], " ");
+        }
+      }
+    }
+    if (!titleHint) {
+      titleHint = extractNaturalTitleHint(naturalSource);
     }
 
-    return null;
+    return {
+      url,
+      titleHint,
+      originalInput: input,
+    };
   }
 
   /**

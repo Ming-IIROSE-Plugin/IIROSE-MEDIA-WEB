@@ -39,6 +39,194 @@ describe("UrlExtractor", () => {
     vi.unstubAllGlobals();
   });
 
+  describe("extract 自然标题与结构化标题提取", () => {
+    it("提取前缀与后缀自然标题，并剥离边缘分隔符与未配对括号", () => {
+      expect(
+        UrlExtractor.extract(
+          "@千与千寻 https://cdn.example.com/2026-03/1080p/index.m3u8",
+        ),
+      ).toEqual({
+        url: "https://cdn.example.com/2026-03/1080p/index.m3u8",
+        titleHint: "千与千寻",
+        originalInput:
+          "@千与千寻 https://cdn.example.com/2026-03/1080p/index.m3u8",
+      });
+
+      expect(
+        UrlExtractor.extract("@https://cdn.example.com/a.mp3 晴天"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "晴天",
+      });
+
+      expect(
+        UrlExtractor.extract("@千与千寻 (Live) - https://cdn.example.com/a.mp3"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "千与千寻 (Live)",
+      });
+
+      expect(
+        UrlExtractor.extract("@千与千寻：https://cdn.example.com/a.mp3"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "千与千寻",
+      });
+
+      expect(
+        UrlExtractor.extract("@千与千寻 (https://cdn.example.com/a.mp3)"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "千与千寻",
+      });
+
+      expect(
+        UrlExtractor.extract("@(https://cdn.example.com/a.mp3) 晴天"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "晴天",
+      });
+
+      expect(
+        UrlExtractor.extract("@(Live) 晴天 (https://cdn.example.com/a.mp3)"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "(Live) 晴天",
+      });
+
+      expect(
+        UrlExtractor.extract("@[MV] 千与千寻 [https://cdn.example.com/a.mp3]"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "[MV] 千与千寻",
+      });
+
+      expect(
+        UrlExtractor.extract(
+          "@（现场）千与千寻（https://cdn.example.com/a.mp3）",
+        ),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "（现场）千与千寻",
+      });
+    });
+
+    it("纯 URL 或被括号/标点包裹的 URL 无余文时 titleHint 为 undefined，多余 URL 不入标题", () => {
+      expect(
+        UrlExtractor.extract("@https://cdn.example.com/a.mp3")?.titleHint,
+      ).toBeUndefined();
+      expect(
+        UrlExtractor.extract("@(https://cdn.example.com/a.mp3)"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: undefined,
+      });
+      expect(
+        UrlExtractor.extract("@（https://cdn.example.com/a.mp3）")?.titleHint,
+      ).toBeUndefined();
+      expect(
+        UrlExtractor.extract(
+          "@https://cdn.example.com/a.mp3 https://backup.example.com/b.mp3",
+        ),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: undefined,
+      });
+      expect(
+        UrlExtractor.extract(
+          "@千与千寻 https://cdn.example.com/a.mp3 https://backup.example.com/b.mp3",
+        ),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "千与千寻",
+      });
+      expect(
+        UrlExtractor.extract(
+          "@https://cdn.example.com/a.mp3 b23.tv/abc123",
+        )?.titleHint,
+      ).toBeUndefined();
+    });
+
+    it("保留 【】 / 《》 / 分享歌单: 既有优先级，且不干扰纯文本 @词 与无协议知名域名", () => {
+      expect(
+        UrlExtractor.extract(
+          "@推荐【测试曲目#BV123】https://www.bilibili.com/video/BV123",
+        ),
+      ).toMatchObject({
+        url: "https://www.bilibili.com/video/BV123",
+        titleHint: "测试曲目",
+      });
+
+      expect(
+        UrlExtractor.extract(
+          "@分享周杰伦的单曲《晴天》: https://music.163.com/song?id=186016",
+        ),
+      ).toMatchObject({
+        url: "https://music.163.com/song?id=186016",
+        titleHint: "晴天",
+      });
+
+      expect(
+        UrlExtractor.extract(
+          "@分享歌单: Top Hits https://music.163.com/playlist?id=123",
+        ),
+      ).toMatchObject({
+        url: "https://music.163.com/playlist?id=123",
+        titleHint: "Top Hits",
+      });
+
+      // 结构化标记内为 URL 或空歌单名时不泄露 URL 或裸标签进 titleHint
+      expect(
+        UrlExtractor.extract("@分享歌单: https://cdn.example.com/a.mp3"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: undefined,
+      });
+
+      expect(
+        UrlExtractor.extract(
+          "@分享歌单: https://music.163.com/playlist?id=123",
+        ),
+      ).toMatchObject({
+        url: "https://music.163.com/playlist?id=123",
+        titleHint: undefined,
+      });
+
+      expect(
+        UrlExtractor.extract("@【https://cdn.example.com/a.mp3】"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: undefined,
+      });
+
+      expect(
+        UrlExtractor.extract("@《https://cdn.example.com/a.mp3》"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: undefined,
+      });
+
+      expect(
+        UrlExtractor.extract("@千与千寻【https://cdn.example.com/a.mp3】"),
+      ).toMatchObject({
+        url: "https://cdn.example.com/a.mp3",
+        titleHint: "千与千寻",
+      });
+
+      expect(
+        UrlExtractor.extract("@b23.tv/abc123"),
+      ).toMatchObject({
+        url: "https://b23.tv/abc123",
+        titleHint: undefined,
+      });
+
+      expect(UrlExtractor.extract("@周杰伦")).toBeNull();
+      expect(UrlExtractor.getFilenameFromUrl("https://a.com/demo.mp3")).toBe(
+        "demo",
+      );
+    });
+  });
+
   describe("短链域名隔离", () => {
     it("仅 b23.tv / 163cn.tv 识别为短链，普通大文件直链跳过 resolveShortUrl 零网络请求", async () => {
       expect(UrlExtractor.isShortLinkUrl("https://b23.tv/abc123")).toBe(true);

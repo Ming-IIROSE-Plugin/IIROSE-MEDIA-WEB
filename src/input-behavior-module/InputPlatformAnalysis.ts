@@ -1,6 +1,10 @@
 import { playBilibiliLink } from "../platforms/bilibiliLink";
 import { NetEasePlatform } from "../platforms/NetEasePlatform";
 import {
+  type DirectMediaContainerTags,
+  resolveDirectMediaMetadata,
+} from "../tools/directMediaMetadata";
+import {
   type DirectMediaProbeResult,
   type ExtractedUrlInfo,
   UrlExtractor,
@@ -11,26 +15,43 @@ import { Media } from "../iirose_func/Socket/Media";
 import { Socket } from "../iirose_func/Socket";
 import { isPanelOpen } from "../listener/panelPresence";
 
+const DEFAULT_DIRECT_MEDIA_COVER =
+  "https://r.iirose.com/i/26/3/6/4/5918-8B.png";
+
 export interface DirectMediaAssemblyInput {
   extracted: ExtractedUrlInfo;
   resolvedUrl: string;
   probeResult: DirectMediaProbeResult;
+  /** Entry 4 二进制容器标签覆写位（高于 M3U8 与响应头，低于用户输入） */
+  containerTags?: DirectMediaContainerTags;
+  /** Entry 5/7 封面覆写位（未传时保持默认封面） */
+  cover?: string;
 }
 
 export class InputPlatformAnalysis {
   /**
-   * 直链媒体数据统一组装入口（供下游 13.3–13.7 在此承接标题/作者/封面/预览图）
+   * 直链媒体数据统一组装入口（Entry 3 接入文本元数据，预留 Entry 4/5/7 交接位）
    * playbackUrl 进 url（可能带 #ext=.xxx），link 保留原始 URL。
    */
   public static buildDirectMediaData({
     extracted,
     resolvedUrl,
     probeResult,
+    containerTags,
+    cover,
   }: DirectMediaAssemblyInput): MediaData {
-    const filename = UrlExtractor.getFilenameFromUrl(resolvedUrl);
-    const title = extracted.titleHint || filename;
-    const cover = "https://r.iirose.com/i/26/3/6/4/5918-8B.png";
     const type = probeResult.type || "music";
+    const metadata = resolveDirectMediaMetadata({
+      url: resolvedUrl,
+      titleHint: extracted.titleHint,
+      type,
+      format: probeResult.format,
+      isLive: probeResult.isLive,
+      contentDisposition: probeResult.contentDisposition,
+      m3u8Text: probeResult.m3u8Text,
+      containerTags,
+    });
+    const resolvedCover = cover?.trim() || DEFAULT_DIRECT_MEDIA_COVER;
     const duration =
       typeof probeResult.duration === "number" &&
       Number.isFinite(probeResult.duration) &&
@@ -40,13 +61,13 @@ export class InputPlatformAnalysis {
 
     return {
       type,
-      name: title,
-      singer: "直链播放",
-      cover,
+      name: metadata.title,
+      singer: metadata.singer,
+      cover: resolvedCover,
       link: resolvedUrl,
       url: probeResult.playbackUrl || resolvedUrl,
       duration,
-      bitRate: 128,
+      bitRate: metadata.bitRate,
       color: "#1e88e5",
       origin: type === "video" ? "video" : null,
     };

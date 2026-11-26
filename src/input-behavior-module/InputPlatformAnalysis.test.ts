@@ -171,7 +171,7 @@ describe("直链点播链路与交接边界", () => {
     expect(originalMethod).toHaveBeenCalledTimes(2);
   });
 
-  it("buildDirectMediaData 作为下游交接入口保底输出整数时长与分离的 url/link", () => {
+  it("buildDirectMediaData 作为下游交接入口保底输出整数时长、分离 url/link、Entry 4 容器覆写与 Entry 5/7 封面位", () => {
     const data = InputPlatformAnalysis.buildDirectMediaData({
       extracted: {
         url: "https://cdn.example.com/audio.oga",
@@ -190,15 +190,48 @@ describe("直链点播链路与交接边界", () => {
     expect(data).toMatchObject({
       type: "music",
       name: "测试曲目",
+      singer: "example.com · OGA",
+      cover: "https://r.iirose.com/i/26/3/6/4/5918-8B.png",
       url: "https://cdn.example.com/audio.oga#ext=.ogg",
       link: "https://cdn.example.com/audio.oga",
       duration: 100,
+      bitRate: 320,
+    });
+
+    const withHandoff = InputPlatformAnalysis.buildDirectMediaData({
+      extracted: {
+        url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+        originalInput: "@https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+      },
+      resolvedUrl: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+      probeResult: {
+        isMedia: true,
+        type: "music",
+        duration: 215,
+        format: "mp3",
+        contentDisposition: 'attachment; filename="header.mp3"',
+      },
+      containerTags: {
+        title: "Always With Me",
+        artist: "木村弓",
+        bitRate: 192,
+      },
+      cover: "https://cdn.example.com/custom-cover.webp",
+    });
+
+    expect(withHandoff).toMatchObject({
+      type: "music",
+      name: "Always With Me",
+      singer: "木村弓",
+      cover: "https://cdn.example.com/custom-cover.webp",
+      bitRate: 192,
+      duration: 215,
     });
   });
 });
 
-describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMetaData）", () => {
-  it("VOD 浮点 M3U8 与直播 M3U8 走完整探测到 Media.mediaCard，输出整数秒与 6小时 文案", async () => {
+describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMetaData / resolveDirectMediaMetadata）", () => {
+  it("VOD 浮点 M3U8 与直播 M3U8 走完整探测到 Media.mediaCard / mediaEvent，输出预期标题、副标题、1080 码率与整数秒/6小时文案", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const vodPlaylist = [
       "#EXTM3U",
@@ -249,9 +282,15 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     );
     const vodCard = JSON.parse(sent[0]);
     const vodEvent = JSON.parse(sent[1].slice(2));
-    expect(vodCard.m.endsWith(">>2分钟 6秒")).toBe(true);
+    expect(vodCard.m).toBe(
+      "m__4=1>movie>example.com · HLS>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>2分钟 6秒",
+    );
     expect(vodCard.m).not.toMatch(/\d+\.\d+秒/);
-    expect(vodEvent.d).toBe(126);
+    expect(vodEvent).toMatchObject({
+      n: "movie",
+      r: "example.com · HLS",
+      d: 126,
+    });
 
     sent.length = 0;
     await InputPlatformAnalysis.Analysis(
@@ -260,9 +299,162 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     );
     const liveCard = JSON.parse(sent[0]);
     const liveEvent = JSON.parse(sent[1].slice(2));
-    expect(liveCard.m.endsWith(">>6小时")).toBe(true);
+    expect(liveCard.m).toBe(
+      "m__4=1>channel>直播 · example.com>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>6小时",
+    );
     expect(liveCard.m).not.toMatch(/\d+\.\d+秒/);
-    expect(liveEvent.d).toBe(LIVE_STREAM_DEFAULT_DURATION);
+    expect(liveEvent).toMatchObject({
+      n: "channel",
+      r: "直播 · example.com",
+      d: LIVE_STREAM_DEFAULT_DURATION,
+    });
+  });
+
+  it("自然前缀标题、index.m3u8 智能路径回溯、Master M3U8 NAME 与签名响应头直链全链路输出正确卡片与播放报文", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const vodPlaylist = "#EXTM3U\n#EXTINF:10.0,\nseg0.ts\n#EXT-X-ENDLIST";
+    const masterPlaylist = [
+      "#EXTM3U",
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="中文字幕",DEFAULT=YES,URI="sub.m3u8"',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en",NAME="English",URI="en.m3u8"',
+      '#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="v",NAME="星际穿越 正片",DEFAULT=YES,URI="v.m3u8"',
+      "#EXT-X-STREAM-INF:BANDWIDTH=1280000",
+      "sub/media.m3u8",
+    ].join("\n");
+    const leafPlaylist = "#EXTM3U\n#EXTINF:120.0,seg0.ts\nseg0.ts\n#EXT-X-ENDLIST";
+
+    const fetchMock = vi
+      .fn()
+      // Case 1: 自然前缀标题 + index.m3u8
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        url: "https://cdn.example.com/2026-03/1080p/index.m3u8",
+        headers: { get: () => null },
+        text: async () => vodPlaylist,
+      } as unknown as Response)
+      // Case 2: index.m3u8 路径回溯 spirited-away（不退化为 index）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        url: "https://cdn.example.com/spirited-away/2026-03/1080p/index.m3u8",
+        headers: { get: () => null },
+        text: async () => vodPlaylist,
+      } as unknown as Response)
+      // Case 3: Master + Media M3U8 提取 #EXT-X-MEDIA NAME（过滤字幕与 English）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        url: "https://cdn.example.com/hls/master.m3u8",
+        headers: { get: () => null },
+        text: async () => masterPlaylist,
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        url: "https://cdn.example.com/hls/sub/media.m3u8",
+        headers: { get: () => null },
+        text: async () => leafPlaylist,
+      } as unknown as Response)
+      // Case 4: 无后缀签名直链（HEAD 返回 RFC 5987 Content-Disposition，音频默认 320）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (k: string) =>
+            (
+              ({
+                "content-type": "audio/mpeg",
+                "content-disposition":
+                  "attachment; filename=\"fallback.mp3\"; filename*=UTF-8''%E6%99%B4%E5%A4%A9.mp3",
+              }) as Record<string, string>
+            )[k.toLowerCase()] ?? null,
+        },
+        body: { cancel: vi.fn(async () => {}) },
+      } as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      if (tag === "audio") {
+        const fakeAudio: any = {
+          muted: false,
+          preload: "",
+          duration: 210,
+          onloadedmetadata: null,
+          onerror: null,
+          pause: vi.fn(),
+          removeAttribute: vi.fn(),
+          load: vi.fn(),
+          set src(_v: string) {
+            queueMicrotask(() => fakeAudio.onloadedmetadata?.());
+          },
+        };
+        return fakeAudio;
+      }
+      return origCreateElement(tag);
+    }) as typeof document.createElement);
+
+    const sent: string[] = [];
+    vi.spyOn(Socket.prototype, "send").mockImplementation((msg: string) => {
+      sent.push(msg);
+    });
+    vi.spyOn(Announce, "sendMediaCard").mockImplementation((sock, card) => {
+      sock.send(card);
+    });
+
+    // Case 1: 自然前缀标题
+    await InputPlatformAnalysis.Analysis(
+      "@千与千寻 https://cdn.example.com/2026-03/1080p/index.m3u8",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=1>千与千寻>example.com · HLS>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>10秒",
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "千与千寻",
+      r: "example.com · HLS",
+    });
+
+    // Case 2: index.m3u8 路径回溯
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/spirited-away/2026-03/1080p/index.m3u8",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toContain(">spirited-away>example.com · HLS>");
+    expect(JSON.parse(sent[0]).m).not.toContain(">index>");
+    expect(JSON.parse(sent[0]).m).not.toContain("直链播放");
+
+    // Case 3: Master M3U8 NAME（无额外请求）
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/hls/master.m3u8",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toContain(">星际穿越 正片>example.com · HLS>");
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "星际穿越 正片",
+      r: "example.com · HLS",
+      d: 120,
+    });
+
+    // Case 4: 无后缀音频响应头文件名 + 320 码率 + #ext=.mp3
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/a1b2c3d4e5f6a7b8",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=0>晴天>example.com · MP3>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>320",
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "晴天",
+      r: "example.com · MP3",
+      s: "s://cdn.example.com/a1b2c3d4e5f6a7b8#ext=.mp3",
+      o: "s://cdn.example.com/a1b2c3d4e5f6a7b8",
+      d: 210,
+    });
   });
 
   it("显式 .mp4 超 8 秒未响应走完整探测链，清理 video src、弹超时提示且不发点播不透传", async () => {
