@@ -1,5 +1,6 @@
 import { playBilibiliLink } from "../platforms/bilibiliLink";
 import { NetEasePlatform } from "../platforms/NetEasePlatform";
+import { probeContainerMetadata } from "../tools/containerMetadata";
 import {
   type DirectMediaContainerTags,
   resolveDirectMediaMetadata,
@@ -52,12 +53,21 @@ export class InputPlatformAnalysis {
       containerTags,
     });
     const resolvedCover = cover?.trim() || DEFAULT_DIRECT_MEDIA_COVER;
-    const duration =
+    const probeDuration =
       typeof probeResult.duration === "number" &&
       Number.isFinite(probeResult.duration) &&
       probeResult.duration > 0
-        ? Math.round(probeResult.duration)
+        ? probeResult.duration
         : 0;
+    const containerDuration =
+      probeDuration <= 0 &&
+      typeof containerTags?.duration === "number" &&
+      Number.isFinite(containerTags.duration) &&
+      containerTags.duration > 0
+        ? containerTags.duration
+        : 0;
+    const rawDuration = probeDuration > 0 ? probeDuration : containerDuration;
+    const duration = rawDuration > 0 ? Math.max(1, Math.round(rawDuration)) : 0;
 
     return {
       type,
@@ -151,10 +161,12 @@ export class InputPlatformAnalysis {
         if (await playBilibiliLink(resolvedUrl)) return;
       }
 
-      // 6. 直链媒体探测与处理（支持扩展名及无扩展名探测，统一 8 秒超时）
+      // 6. 直链媒体探测与处理（支持扩展名及无扩展名探测，统一 8 秒共享预算）
+      const DIRECT_PROBE_BUDGET_MS = 8000;
+      const probeDeadline = Date.now() + DIRECT_PROBE_BUDGET_MS;
       const probeResult = await UrlExtractor.probeDirectMedia(
         resolvedUrl,
-        8000,
+        DIRECT_PROBE_BUDGET_MS,
       );
 
       if (probeResult.timedOut) {
@@ -163,10 +175,28 @@ export class InputPlatformAnalysis {
       }
 
       if (probeResult.isMedia) {
+        let containerTags: DirectMediaContainerTags | undefined;
+        const remainingMs = probeDeadline - Date.now();
+        if (!probeResult.isLive && remainingMs > 0) {
+          try {
+            containerTags = await probeContainerMetadata(resolvedUrl, {
+              format: probeResult.format,
+              contentType: probeResult.contentType,
+              contentLength: probeResult.contentLength,
+              isLive: probeResult.isLive,
+              timeoutMs: remainingMs,
+              includeCover: false,
+            });
+          } catch {
+            containerTags = undefined;
+          }
+        }
+
         const mediaData = this.buildDirectMediaData({
           extracted,
           resolvedUrl,
           probeResult,
+          containerTags,
         });
 
         const media = new Media();

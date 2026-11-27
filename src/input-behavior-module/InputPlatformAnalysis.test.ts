@@ -11,6 +11,11 @@ import { LIVE_STREAM_DEFAULT_DURATION } from "../tools/parseMediaMetaData";
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  // 隔离全局 fetch，确保单测绝不触发真实外网请求（需要具体响应的用例各自覆写）
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockRejectedValue(new Error("isolated test fetch stub")),
+  );
 });
 
 afterEach(() => {
@@ -227,6 +232,50 @@ describe("直链点播链路与交接边界", () => {
       bitRate: 192,
       duration: 215,
     });
+
+    // containerTags.duration 仅在 probeResult.duration <= 0 时兜底，不覆盖已有正时长
+    const withDurationFallback = InputPlatformAnalysis.buildDirectMediaData({
+      extracted: {
+        url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+        originalInput: "@https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+      },
+      resolvedUrl: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+      probeResult: {
+        isMedia: true,
+        type: "video",
+        duration: 0,
+        format: "mp4",
+      },
+      containerTags: {
+        title: "容器片名",
+        artist: "容器作者",
+        duration: 185.4,
+      },
+    });
+    expect(withDurationFallback).toMatchObject({
+      name: "容器片名",
+      singer: "容器作者",
+      duration: 185,
+      bitRate: 1080,
+    });
+
+    const probeDurationWins = InputPlatformAnalysis.buildDirectMediaData({
+      extracted: {
+        url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+        originalInput: "@https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+      },
+      resolvedUrl: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+      probeResult: {
+        isMedia: true,
+        type: "video",
+        duration: 120,
+        format: "mp4",
+      },
+      containerTags: {
+        duration: 185,
+      },
+    });
+    expect(probeDurationWins.duration).toBe(120);
   });
 });
 
@@ -490,6 +539,330 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     expect(showSpy).toHaveBeenCalledWith("直链媒体探测超时，请检查链接有效性");
     expect(sendSpy).not.toHaveBeenCalled();
     expect(originalMethod).not.toHaveBeenCalled();
+  });
+
+  it("随机名 MP3 / M4A / FLAC / MP4 经 Analysis 完整输出容器标题、歌手、码率与时长兜底，用户标题仍最高优先级", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const enc = new TextEncoder();
+    const concat = (...parts: Uint8Array[]) => {
+      const len = parts.reduce((s, p) => s + p.byteLength, 0);
+      const out = new Uint8Array(len);
+      let off = 0;
+      for (const p of parts) {
+        out.set(p, off);
+        off += p.byteLength;
+      }
+      return out;
+    };
+    const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
+    const u32be = (n: number) =>
+      new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]);
+    const u32le = (n: number) =>
+      new Uint8Array([n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]);
+    const synchsafe = (n: number) =>
+      new Uint8Array([(n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]);
+    const isoBox = (type: string, ...children: Uint8Array[]) => {
+      const body = concat(...children);
+      return concat(u32be(8 + body.byteLength), ascii(type), body);
+    };
+    const make206 = (bytes: Uint8Array, totalSize: number) =>
+      ({
+        ok: true,
+        status: 206,
+        headers: {
+          get: (k: string) =>
+            k.toLowerCase() === "content-range"
+              ? `bytes 0-${bytes.byteLength - 1}/${totalSize}`
+              : null,
+        },
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+      }) as unknown as Response;
+
+    // 1. 合成带 ID3v2.3（TIT2 + TPE1 + APIC）与 192kbps MPEG 帧的 MP3
+    const tit2 = concat(ascii("TIT2"), u32be(1 + enc.encode("夜曲").byteLength), new Uint8Array([0, 0, 3]), enc.encode("夜曲"));
+    const tpe1 = concat(ascii("TPE1"), u32be(1 + enc.encode("周杰伦").byteLength), new Uint8Array([0, 0, 3]), enc.encode("周杰伦"));
+    const apicPayload = concat(new Uint8Array([0]), ascii("image/jpeg"), new Uint8Array([0, 3, 0, 0xff, 0xd8, 0xff, 0xe0]));
+    const apic = concat(ascii("APIC"), u32be(apicPayload.byteLength), new Uint8Array([0, 0]), apicPayload);
+    const id3Body = concat(tit2, tpe1, apic);
+    const mpegFrame = new Uint8Array(626);
+    mpegFrame[0] = 0xff;
+    mpegFrame[1] = 0xfb;
+    mpegFrame[2] = (11 << 4) | 0; // 192 kbps, 44100 Hz
+    const mp3Bytes = concat(ascii("ID3"), new Uint8Array([3, 0, 0]), synchsafe(id3Body.byteLength), id3Body, mpegFrame, mpegFrame);
+
+    // 2. 合成带 mvhd (185s) + udta→meta→ilst 的 MP4（测试 probeResult.duration===0 时容器时长兜底）
+    const mvhdBody = concat(new Uint8Array(12), u32be(1000), u32be(185_000), new Uint8Array(76));
+    const ilstMp4 = isoBox(
+      "ilst",
+      isoBox("\u00a9nam", isoBox("data", u32be(1), u32be(0), enc.encode("千与千寻"))),
+      isoBox("\u00a9ART", isoBox("data", u32be(1), u32be(0), enc.encode("宫崎骏"))),
+    );
+    const mp4Bytes = concat(
+      isoBox("ftyp", ascii("isom"), u32be(0)),
+      isoBox("moov", isoBox("mvhd", mvhdBody), isoBox("udta", isoBox("meta", u32be(0), ilstMp4))),
+    );
+
+    // 3. 合成带 STREAMINFO (44100Hz, 200s) + VORBIS_COMMENT 的 FLAC
+    const si = new Uint8Array(34);
+    const totalSamples = 44100 * 200;
+    si[10] = (44100 >> 12) & 0xff;
+    si[11] = (44100 >> 4) & 0xff;
+    si[12] = ((44100 & 0x0f) << 4) | 0x02;
+    si[13] = 0xf0 | (Math.floor(totalSamples / 0x100000000) & 0x0f);
+    si.set(u32be(totalSamples >>> 0), 14);
+    const vendor = enc.encode("libFLAC");
+    const c1 = enc.encode("TITLE=晴天");
+    const c2 = enc.encode("ARTIST=周杰伦");
+    const vcPayload = concat(u32le(vendor.byteLength), vendor, u32le(2), u32le(c1.byteLength), c1, u32le(c2.byteLength), c2);
+    const flacBytes = concat(
+      ascii("fLaC"),
+      new Uint8Array([0, 0, 0, 34]),
+      si,
+      new Uint8Array([0x84, (vcPayload.byteLength >> 16) & 0xff, (vcPayload.byteLength >> 8) & 0xff, vcPayload.byteLength & 0xff]),
+      vcPayload,
+    );
+
+    // 4. 合成 M4A
+    const ilstM4a = isoBox(
+      "ilst",
+      isoBox("\u00a9nam", isoBox("data", u32be(1), u32be(0), enc.encode("稻香"))),
+      isoBox("\u00a9ART", isoBox("data", u32be(1), u32be(0), enc.encode("周杰伦"))),
+    );
+    const m4aBytes = concat(
+      isoBox("ftyp", ascii("M4A "), u32be(0)),
+      isoBox("moov", isoBox("mvhd", concat(new Uint8Array(12), u32be(1000), u32be(223_000), new Uint8Array(76))), isoBox("udta", isoBox("meta", u32be(0), ilstM4a))),
+    );
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(make206(mp3Bytes, 4_000_000)) // MP3
+      .mockResolvedValueOnce(make206(mp4Bytes, 12_000_000)) // MP4
+      .mockResolvedValueOnce(make206(flacBytes, 24_000_000 + flacBytes.byteLength)) // FLAC (960 kbps)
+      .mockResolvedValueOnce(make206(m4aBytes, 5_000_000)) // M4A
+      .mockResolvedValueOnce(make206(mp3Bytes, 4_000_000)); // MP3 + 用户自定义标题
+    vi.stubGlobal("fetch", fetchMock);
+
+    // audio 成功返回 215s；video/flac 模拟 onerror (duration=0) 以验证容器时长兜底
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      if (tag === "audio" || tag === "video") {
+        const fakeEl: any = {
+          muted: false,
+          preload: "",
+          duration: 0,
+          onloadedmetadata: null,
+          onerror: null,
+          pause: vi.fn(),
+          removeAttribute: vi.fn(),
+          load: vi.fn(),
+          set src(v: string) {
+            if (v.endsWith(".mp3")) {
+              fakeEl.duration = 215;
+              queueMicrotask(() => fakeEl.onloadedmetadata?.());
+            } else {
+              queueMicrotask(() => fakeEl.onerror?.());
+            }
+          },
+        };
+        return fakeEl;
+      }
+      return origCreateElement(tag);
+    }) as typeof document.createElement);
+
+    const sent: string[] = [];
+    vi.spyOn(Socket.prototype, "send").mockImplementation((msg: string) => {
+      sent.push(msg);
+    });
+    vi.spyOn(Announce, "sendMediaCard").mockImplementation((sock, card) => {
+      sock.send(card);
+    });
+
+    // 1) 随机名 MP3：展示容器标题、歌手、192 码率，不改默认封面传输
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=0>夜曲>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>192",
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "夜曲",
+      r: "周杰伦",
+      d: 215,
+      c: "s://r.iirose.com/i/26/3/6/4/5918-8B.png",
+    });
+
+    // 2) 随机名 MP4：video onerror -> duration=0，走 mvhd 时长兜底 185s (3分钟 5秒)
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/9f8e7d6c5b4a3210.mp4",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=1>千与千寻>宫崎骏>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>3分钟 5秒",
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "千与千寻",
+      r: "宫崎骏",
+      d: 185,
+    });
+
+    // 3) 随机名 FLAC：STREAMINFO 兜底 200s 与 960 kbps + VORBIS_COMMENT 标题歌手
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/deadbeef12345678.flac",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=0>晴天>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>960",
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "晴天",
+      r: "周杰伦",
+      d: 200,
+    });
+
+    // 4) 随机名 M4A：mvhd 兜底 223s + ilst 标题歌手
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/cafebabe87654321.m4a",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=0>稻香>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>320",
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "稻香",
+      r: "周杰伦",
+      d: 223,
+    });
+
+    // 5) 用户显式标题仍压过容器标题，同时保留容器歌手与码率
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@用户自定歌名 https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=0>用户自定歌名>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>192",
+    );
+  });
+
+  it("容器探测超剩余预算、返回损坏二进制或遇直播流/非容器格式：静默降级、不弹超时错且正常起播", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const showSpy = vi.spyOn(ShowMessage, "show").mockImplementation(() => {});
+    const sent: string[] = [];
+    vi.spyOn(Socket.prototype, "send").mockImplementation((msg: string) => {
+      sent.push(msg);
+    });
+    vi.spyOn(Announce, "sendMediaCard").mockImplementation((sock, card) => {
+      sock.send(card);
+    });
+
+    // 1) 共享 8s 预算：probeDirectMedia 耗时 7500ms，容器 fetch 挂起 -> 剩余 500ms 静默放弃，不弹错正常发送
+    vi.spyOn(UrlExtractor, "probeDirectMedia").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(
+            () =>
+              resolve({
+                isMedia: true,
+                type: "music",
+                duration: 180,
+                format: "mp3",
+                playbackUrl: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+              }),
+            7500,
+          );
+        }),
+    );
+    const hangingFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        }),
+    );
+    vi.stubGlobal("fetch", hangingFetch);
+
+    const pendingTimeout = InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+      vi.fn(),
+    );
+    await vi.advanceTimersByTimeAsync(8000);
+    await pendingTimeout;
+
+    expect(hangingFetch).toHaveBeenCalledTimes(1);
+    expect(showSpy).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0]).m).toBe(
+      "m__4=0>example.com · 音频直链>example.com · MP3>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>320",
+    );
+
+    // 2) 直播流（isLive: true）与非容器格式（wav）零容器 Range 请求
+    sent.length = 0;
+    const zeroFetch = vi.fn();
+    vi.stubGlobal("fetch", zeroFetch);
+    vi.spyOn(UrlExtractor, "probeDirectMedia")
+      .mockResolvedValueOnce({
+        isMedia: true,
+        type: "music",
+        duration: LIVE_STREAM_DEFAULT_DURATION,
+        isLive: true,
+        format: "mp3",
+        playbackUrl: "https://radio.example.com/live.mp3",
+      })
+      .mockResolvedValueOnce({
+        isMedia: true,
+        type: "music",
+        duration: 90,
+        format: "wav",
+        playbackUrl: "https://cdn.example.com/sample.wav",
+      });
+
+    await InputPlatformAnalysis.Analysis("@https://radio.example.com/live.mp3", vi.fn());
+    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/sample.wav", vi.fn());
+    expect(zeroFetch).not.toHaveBeenCalled();
+    expect(showSpy).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(4);
+
+    // 3) 损坏二进制（随机垃圾字节）静默降级不弹错
+    sent.length = 0;
+    vi.spyOn(UrlExtractor, "probeDirectMedia").mockResolvedValueOnce({
+      isMedia: true,
+      type: "video",
+      duration: 60,
+      format: "mp4",
+      playbackUrl: "https://cdn.example.com/broken.mp4",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => "16" },
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]));
+            controller.close();
+          },
+        }),
+      } as unknown as Response),
+    );
+    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/broken.mp4", vi.fn());
+    expect(showSpy).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0]).m).toContain(">broken>example.com · MP4>");
   });
 });
 

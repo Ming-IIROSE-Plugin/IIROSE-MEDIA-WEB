@@ -3,12 +3,23 @@ import type { DirectMediaFormat } from "./UrlExtractor";
 export const DEFAULT_AUDIO_BITRATE = 320;
 export const DEFAULT_VIDEO_BITRATE = 1080;
 
+export interface DirectMediaEmbeddedCover {
+  data: Uint8Array;
+  mimeType: string;
+}
+
 export interface DirectMediaContainerTags {
   title?: string;
   artist?: string;
   album?: string;
   /** 音频/容器码率（kbps），仅正有限数值有效 */
   bitRate?: number;
+  /** 容器解析出的时长（秒），仅作 probeResult.duration <= 0 时的兜底 */
+  duration?: number;
+  /** 音频采样率（Hz） */
+  sampleRate?: number;
+  /** 预留内嵌封面字节钩子（APIC / covr / PICTURE），由 Entry 7 消费 */
+  cover?: DirectMediaEmbeddedCover;
 }
 
 export type DirectMediaTitleSource =
