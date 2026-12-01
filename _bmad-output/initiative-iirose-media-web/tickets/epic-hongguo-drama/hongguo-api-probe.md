@@ -78,3 +78,26 @@ x-oss-cdn-auth: success
 3. **登录/会员**：用维护者账号登录后抓 `vip/info` 与付费集取链，确认 `pay_type` 与可点性判定。
 4. **IP 绑定**：换一台不同出口 IP 的机器请求同一 `main_url`，确认是否 403。
 5. **搜索分页**：确认 `offset/count` 语义与 `episode_cnt` 字段位置（本次 `video_data` 未直接给集数，详情接口给 `episode_cnt`）。
+
+## 8. Web/H5 探测（2026-12-01 追加，按「先探 Web」路线）
+
+站点：`https://hongguoduanju.com`（React/Modern.js SSR + 同源 JSON API，内容与 App 同一套 `series_id`/`vid`）
+
+| 能力 | 接口 | 风控 | 实测 |
+|---|---|---|---|
+| 播放直链 | `POST /api/video/protected/fallback-play-info?aid=8662`，body `{"item_id":"<vid>","force_refresh":false}` → `{main_url,url_expire,server_time}` | **无签名、无 Cookie、无 Referer** | curl 直接 200，拿到 `v11-hgweb.qznovelvod.com` 的 MP4 |
+| 搜索 | `GET /api/search/result?aid=8662&query=…&msToken=…` | 需要 `msToken`（字节 web 反爬 token）；缺失返回 403 `search_rejected` | 浏览器内可用，curl 不带 token 被拒 |
+| 剧集详情 | SSR HTML `_SSR_DATA.seriesDetail` | 无 | `series_name`/`series_cover`/`episode_cnt`/`pay_type`，但匿名 `accessible_episode_cnt = 3` |
+| 剧集列表 | 页面内渲染，无独立接口 | 无 | 匿名只暴露 3 集可播 `vid` |
+| CORS | 响应无 `Access-Control-Allow-Origin` | — | 插件端必须走现有 CORS 代理 |
+
+### 路线判断
+
+- **播放取链可以完全走 Web**：无签名、无登录，插件侧只需 `vid`。
+- **搜索被 `msToken` 挡住**：该 token 由页面 JS SDK 生成，curl 复现不了；要么在插件里跑 SDK，要么放弃 Web 搜索。
+- **匿名只能看 3 集**：完整剧集是否随登录放开，需要登录 web 账号验证（未做）。
+
+### 下一步（二选一）
+
+1. 用维护者账号登录 web 端，确认登录后 `accessible_episode_cnt` 是否变为全量、搜索是否不再需要 msToken；
+2. 若登录不放量，则 Web 只够做「预览集 + 无签名取链」，完整剧集仍要回到 App 签名问题。
