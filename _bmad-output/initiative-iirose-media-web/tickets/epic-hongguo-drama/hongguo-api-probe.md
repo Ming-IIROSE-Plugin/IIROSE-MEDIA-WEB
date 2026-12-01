@@ -400,3 +400,57 @@ NetworkParams.tryAddSecurityFactor(url, headers)   // headers: Map<String, List<
 4. 输出验证：用 §11.10 的预言机做差分（同 URL 重复签名、单字符改动、跨进程重启），先判定签名是否为「设备常量 + URL」的纯函数，再决定 JS 侧要不要携带设备常量表。
 
 现状：1–4 未完成，纯浏览器签名尚不可用；能立即复用的是 §11.10 的 App 预言机（`materials/hongguo-drama/signer/signer.py`）。
+
+## 14. 命令分发器定位进展（2026-12-01 深夜）
+
+目标：拿到 `ms.bd.c.k3.a` 对应的 native 实现地址，作为去平坦化的入口。
+
+### 14.1 `JNI_OnLoad` 是反反汇编跳板，不是解密
+
+`0x2a5194`（dynsym `JNI_OnLoad`，820 字节）真实结构：
+
+- 先用 `sub_17D5A4` 把 0x462674 处的 10 字节缓冲解出来（`0x2a53c0` 又 `memset(0x462674, 0, 10)` 清掉），不是代码解密；
+- 之后进入一串跳板：`bl <取回自身LR的桩>` → `add x1, x0, #0x34`（或 `#0x38`）→ `br x1`，落点 = 调用点 LR + 0x34/0x38。真实的续体在 `0x2a5244` → `0x2a5250` → `0x2a5284` → `0x2a52e4` → `0x2a5338` → `0x2a5390` → `0x2a5434` 之间来回跳。
+- 所以线性反汇编（含 `skipsdata`）在 `0x2a52d0`、`0x2a52dc` 处会断，不是代码损坏，是跳板把控制流打散了。
+
+结论：**没有运行时解密代码**，`JNI_OnLoad` 只是被跳板混淆；这与 §13.1 的「r-x 段与磁盘逐字节一致」相互印证。
+
+### 14.2 全量懒解密字符串槽位表
+
+把 §13.2 的解析器补上 `dst`（第三个参数 `x1`）后，2711 个调用点里 **1,552 个** 的目标落在 `.data/.bss`（其余是写栈或运行期地址）。表单在 `/root/hg-data/re/string_slots.txt`，形如：
+
+```
+site=0x187c10 dst=0x452c00 'MSManagerUtils.cc'
+site=0x1881e4 dst=0x452c20 'version %s, versionCode %u'
+site=0x1885ec dst=0x452c90 '%s-%s-%s'
+```
+
+用途：`dst` 是**链接期确定的 .bss 地址**，可作为反汇编时的地址→明文注释表（给 Ghidra/IDA 批量打注释用）。
+
+### 14.3 JNI 方法签名串在 .bss，但注册表不在模块内
+
+- 目标签名串 `(IIJLjava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;` 在运行期位于 `.bss 0x452d00`（dump 偏移 `0x66d00`），磁盘上不存在（属运行期解密）。
+- 但它**不是** 1,552 条 XOR 调用点写的：`0x452c00–0x452e00` 区间只有 `MSManagerUtils.cc`、`version %s, versionCode %u`、`%s-%s-%s` 三条，说明这条串由另一套机制写入（很可能就是 `0x01000001` 那条 native 命令，§13.3）。
+- 在模块 `rw` 段里按「三元组 `{name→"a", sig→该串, fn→.text}`」穷举匹配：12 个候选全部落在 `.rodata`/`.bss` 的普通数据上，**没有一条 fn 指向 `.text`** ⇒ `JNINativeMethod[]` 是**栈或堆上临时构造**后传给 `RegisterNatives` 的，静态读表拿不到实现地址。
+
+因此 §13.6 的第 1 项只能动态解：读 ART 的 `ArtMethod`（`k3.a` 的 entry point），或在 `RegisterNatives` 现场取值；两者都要求先解决下一条。
+
+### 14.4 预言机的真实限制：签名路径自带调用栈校验
+
+同一份 `agent` 在同一个进程里：
+
+| 调用                                 | 结果                                    |
+| ------------------------------------ | --------------------------------------- |
+| `k3.a(0x01000001, …)` 解密           | 正常返回（`"3b346d"→"http"`），进程存活 |
+| `NetworkParams.tryAddSecurityFactor` | 进程数秒内退出                          |
+
+对应库内明文 `http_sign_callstack_check_all` / `http_sign_callstack_check_error`（§13.2）。⇒ 签名路径会校验调用栈是否来自预期的 Java 调用链，从任意 frida 线程发起会被判定并自毁；解密命令没有这条校验，所以能一直用。
+
+这解释了 §11.10 与本次的差异不一定在 frida 版本，而在**调用线程/调用栈**。恢复预言机的方向：把 `tryAddSecurityFactor` 放到 App 自己的线程上调（主线程 looper 投递，或挂到那次真实请求的栈里），而不是 frida 的 RPC 线程。
+
+### 14.5 下一步（按依赖顺序）
+
+1. 用主线程投递恢复预言机 → 拿到稳定签名对（这也是后续任何 JS 实现的判定基准）。
+2. 在预言机稳定的前提下，用 `ArtMethod` 读 entry point，或在 `RegisterNatives` 前后读栈上数组，定位 native `a`。
+3. 对 `0x03000001` 链路做去平坦化（angr/Unicorn）。
+4. 复现设备指纹输入。
