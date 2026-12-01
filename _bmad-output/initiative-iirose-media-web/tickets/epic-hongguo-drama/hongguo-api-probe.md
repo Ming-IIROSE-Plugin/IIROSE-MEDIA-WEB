@@ -454,3 +454,14 @@ site=0x1885ec dst=0x452c90 '%s-%s-%s'
 2. 在预言机稳定的前提下，用 `ArtMethod` 读 entry point，或在 `RegisterNatives` 前后读栈上数组，定位 native `a`。
 3. 对 `0x03000001` 链路做去平坦化（angr/Unicorn）。
 4. 复现设备指纹输入。
+
+### 14.6 主线程投递实验失败（同日）
+
+按 §14.4 的思路写了 `Handler(mainLooper).post(<Runnable 调 tryAddSecurityFactor>) + CountDownLatch.await(5s)` 的 agent（`/tmp/fjb/mainthread.js`）。结果：
+
+- 脚本进入 `Java.perform` 后的 `_performPendingVmOpsWhenReady` 阶段进程即退出，连主线程那一步都没跑到；
+- 同一时刻 `pidof` 已换成新 pid（App 自启），说明是**进程级退出**而不是 Java 异常。
+
+对照 §14.4 的 `dec` 成功案例可知：真正被检出的不是「签名调用栈」，而是 **`frida-java-bridge` 的 JVMTI 附着**本身（`dec` 那次能成功，是因为附着后立刻返回、检测尚未命中）。⇒ 恢复预言机要么换用不走 JVMTI 的注入方式（自建 JNI 调用、或直接在 frida 里用 `NativeFunction` 调 `a`），要么先做反检测；在这之前，任何依赖 `Java.perform` 的实验都不可靠。
+
+这同时说明 §13.6 第 1 项（读 `ArtMethod`）在现状下不可行——它同样依赖 Java 桥。
