@@ -275,3 +275,13 @@ com.dragon.read.app.launch.task.h1.e
 - 用 Java 层替换 `ms.bd.c.r2` / `ms.bd.c.i3` / `ms.bd.c.k3` 的方法实现、或 hook `java.lang.reflect.Method.invoke`，**App 均立即 `SIGSEGV`**（同一故障地址 `0x91f89f98`），说明红果的 MetaSec 对 Java 层 hook 有检测/自毁。
 - 更长时间的 `RegisterNatives` 拦截（挂 ART 内部函数指针）也会让进程随后崩溃；但**短时**拦截足以拿到注册表（已获得 `libmetasec_ml.so` 唯一 native 方法 `a(IIJLjava/lang/String;Ljava/lang/Object;)` 与 `ms.bd.c.*` 签名包）。
 - 结论：后续应尽量走 **native hook**（不碰 ART/JNI 表、不替换 Java 实现），并在拿到数据后立刻 detach；Java 层 hook 这条路在该 App 上不可靠。
+
+#### 11.9.1 基线对照（确认是反调试而非 App 自身崩溃）
+
+| 场景 | 结果 |
+|---|---|
+| 不挂 frida，直接启动 | `pid` 45s 与 75s 相同（14244），进程稳定 |
+| 挂 frida + 短时拦截 RegisterNatives + hook metasec 入口 | 进程很快 `SIGSEGV` 退出 |
+| 挂 frida + Java 层替换 `ms.bd.c.*` 方法 | 同样 `SIGSEGV`（故障地址固定 `0x91f89f98`） |
+
+→ 红果的 MetaSec 对 frida 有主动检测/自毁；**动态 hook 需要先做反检测**，否则拿不到按 URL 的签名。
