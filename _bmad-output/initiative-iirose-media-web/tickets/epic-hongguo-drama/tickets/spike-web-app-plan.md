@@ -4,7 +4,7 @@ type: chore
 ticket: "1"
 created: "2026-12-01"
 status: in-progress
-baseline_revision: ""
+baseline_revision: "0de91cab8ba7f39b5034961cbbe9bcf7b8c12cae"
 route: oneshot
 route_source: auto
 risk: high
