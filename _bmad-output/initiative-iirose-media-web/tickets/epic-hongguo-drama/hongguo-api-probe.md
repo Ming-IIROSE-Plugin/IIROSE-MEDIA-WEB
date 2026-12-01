@@ -154,3 +154,10 @@ x-oss-cdn-auth: success
 - 官方 emulator 的 `qemu-system-aarch64-headless` 是 fork，不接受标准 `-M`，必须由 launcher 下发完整设备图；而 launcher 在 x86_64 上硬性拒绝 arm64 镜像。
 
 结论：**用现成模拟器镜像在通用 QEMU 上稳定启动 arm64 Android，属于镜像工程工作（GSI + vendor + 格式化 data + 加密配置），不是本次会话能完成的**。到此为止，动态 native hook 需要外购条件（root 云手机/arm64 实体机）。
+
+#### 11.1 后续尝试（同日）
+
+- 补 GPT label=`metadata` 的虚拟盘后，init 不再卡 first-stage，能进 `console:/ $`；
+- 改 `/vendor/etc/fstab.ranchu`（去掉 `/data` 的 `fileencryption/quota/fsverity`，改成 `formattable`）并重建 vendor 镜像，`/data` 仍走 `vold cryptfs mountFstab` 且失败——说明实际 `/vendor` 来自 `super` 内的逻辑分区，改 `vendor.img` 不生效；
+- 把模拟器自带的 `encryptionkey.img` 作为 metadata 设备、`userdata-qemu.img` 作为 `/data`，并按 virtio-mmio 槽位调整设备顺序，最后在 3 秒内 `bootloader` 重启（设备图不完整，init 早退）。
+- 结论：**必须重新打包 `super` 里的 vendor 分区（lpunpack/lpmake）或自己构建 GSI 镜像**，否则无法同时满足 `super` 逻辑分区、加密 `/data` 与 metadata 三者的布局要求。
