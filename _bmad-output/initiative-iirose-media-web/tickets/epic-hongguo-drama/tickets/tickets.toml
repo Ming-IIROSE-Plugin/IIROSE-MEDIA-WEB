@@ -1,0 +1,46 @@
+# epic-hongguo-drama 拆分表（按构建顺序，4 个条目；2026-12-01 由 Sofia 切分）
+# 1 为摸底 Spike（需维护者账号与 APP 抓包）；2 为曳光弹；3、4 挂在 2 之后单车道串行，避免平台类与设置层同文件冲突。
+
+[[entry]]
+id = 1
+type = "spike"
+title = "红果短剧接口与播放直链可行性摸底（Web + APP）"
+description = "在时间盒内完成 Web 与 APP 双端摸底：搜索、剧集详情（集数/标题/时长/封面）、播放直链的获取方式与签名算法、登录态载体与过期策略、直链对 UA/Referer/Cookie/会员权益的依赖，以及宿站播放器与现有 CORS 代理能否直接起播；结论写入配套摸底文档并回填 epic Notes。"
+verify = "配套摸底文档回填带真机证据的结论，维护者据此确认直链可播边界、签名复现方式与登录/会员判定方式。"
+after = []
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "搜索与单集点播闭环（曳光弹）"
+description = "消费 Entry 1 的接口与直链结论，视频模式搜索红果短剧，结果区展示剧名、封面、总集数与单集时长；点开单集经 guardedRequest 发出点播报文并在宿站房间起播，失败走 reportFailure 给出明确提示，并向 Entry 3 交接平台类与结果区入口。"
+verify = "真站视频模式搜索关键词后结果区出现红果短剧卡片（含剧名、封面、总集数、时长），点播单集后房间起播且卡片可见；断网或接口失败时出现失败提示且不误发报文。"
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "剧集内页、选集多选与整剧点播"
+description = "在 Entry 2 的平台类与结果区入口上，点开一部剧进入分集内页，列出每集标题与时长并支持勾选多选，按选中顺序或正序/乱序整剧点播，带批量进度与即停；付费集展示但按账号权益决定是否可点，并向 Entry 4 交接权益判定入口。"
+verify = "真站打开多集剧目，分集列表与时长正确；勾选若干集后按顺序点播、批量进度可见且可即停；非会员账号付费集不可点并有提示。"
+after = [2]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "登录态维持、过期恢复与会员权益判定"
+description = "消费 Entry 3 交接的权益判定入口，在设置面板提供登录入口，凭据经 localStore 保存并在请求中复用；登录态过期时检测并引导重新登录，未登录时搜索与免费集仍可用；账号的会员权益决定付费集可点性。"
+verify = "真站登录后重启页面仍保持登录并复用凭据；手动使凭据失效后出现重新登录引导且免费集仍可搜可播；会员账号付费集可点播，非会员账号同一集不可点。"
+after = [3]
+hitl = false
+risk = "high"
+refine = true
