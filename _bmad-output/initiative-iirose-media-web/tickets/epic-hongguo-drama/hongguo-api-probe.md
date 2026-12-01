@@ -135,3 +135,10 @@ x-oss-cdn-auth: success
 - 真正要复现的只有 **`x-helios` + `x-medusa`** 两个头，比原先六个头窄很多，RE 目标显著缩小；
 - 签名与完整 URL（含全部 query）绑定，不能跨请求复用；
 - 签名不随 Unix 时间戳校验（可排除 `x-khronos` 类时间签名作为必需项）。
+
+### 10. 签名生成的动态定位尝试（2026-12-01）
+
+- 在 x86_64 模拟器上 spawn App，hook `java.util.HashMap.put` 过滤所有 `x-*` 头：捕获到 `x-tt-*`、`x-ss-*` 等 326 次插入，**没有 `x-helios` / `x-medusa`**。
+- dex 里的 `Helios` 是字节隐私合规 SDK（`com.bytedance.helios.*`），与签名头无关；`x-medusa` 在 dex 与所有 `.so` 的明文中都不存在，说明头名与算法都在 native 且做了字符串混淆。
+- `libmetasec_ml.so` 已 strip、无导出签名符号；x86_64 模拟器下 arm64 代码为翻译执行，frida 无法 hook 其 native 函数。
+- 结论：**本机现有基础设施无法动态定位签名生成点**。可行动路径只剩：arm64 原生执行（QEMU TCG / 云手机）、纯静态逆向 VM、或用「模拟器驱动的签名预言机」（UI 自动化让 App 自己签名，再抓头转发）。
