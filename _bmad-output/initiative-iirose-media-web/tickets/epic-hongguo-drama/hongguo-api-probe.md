@@ -83,13 +83,13 @@ x-oss-cdn-auth: success
 
 站点：`https://hongguoduanju.com`（React/Modern.js SSR + 同源 JSON API，内容与 App 同一套 `series_id`/`vid`）
 
-| 能力 | 接口 | 风控 | 实测 |
-|---|---|---|---|
-| 播放直链 | `POST /api/video/protected/fallback-play-info?aid=8662`，body `{"item_id":"<vid>","force_refresh":false}` → `{main_url,url_expire,server_time}` | **无签名、无 Cookie、无 Referer** | curl 直接 200，拿到 `v11-hgweb.qznovelvod.com` 的 MP4 |
-| 搜索 | `GET /api/search/result?aid=8662&query=…&msToken=…` | 需要 `msToken`（字节 web 反爬 token）；缺失返回 403 `search_rejected` | 浏览器内可用，curl 不带 token 被拒 |
-| 剧集详情 | SSR HTML `_SSR_DATA.seriesDetail` | 无 | `series_name`/`series_cover`/`episode_cnt`/`pay_type`，但匿名 `accessible_episode_cnt = 3` |
-| 剧集列表 | 页面内渲染，无独立接口 | 无 | 匿名只暴露 3 集可播 `vid` |
-| CORS | 响应无 `Access-Control-Allow-Origin` | — | 插件端必须走现有 CORS 代理 |
+| 能力     | 接口                                                                                                                                            | 风控                                                                  | 实测                                                                                       |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 播放直链 | `POST /api/video/protected/fallback-play-info?aid=8662`，body `{"item_id":"<vid>","force_refresh":false}` → `{main_url,url_expire,server_time}` | **无签名、无 Cookie、无 Referer**                                     | curl 直接 200，拿到 `v11-hgweb.qznovelvod.com` 的 MP4                                      |
+| 搜索     | `GET /api/search/result?aid=8662&query=…&msToken=…`                                                                                             | 需要 `msToken`（字节 web 反爬 token）；缺失返回 403 `search_rejected` | 浏览器内可用，curl 不带 token 被拒                                                         |
+| 剧集详情 | SSR HTML `_SSR_DATA.seriesDetail`                                                                                                               | 无                                                                    | `series_name`/`series_cover`/`episode_cnt`/`pay_type`，但匿名 `accessible_episode_cnt = 3` |
+| 剧集列表 | 页面内渲染，无独立接口                                                                                                                          | 无                                                                    | 匿名只暴露 3 集可播 `vid`                                                                  |
+| CORS     | 响应无 `Access-Control-Allow-Origin`                                                                                                            | —                                                                     | 插件端必须走现有 CORS 代理                                                                 |
 
 ### 路线判断
 
@@ -111,11 +111,11 @@ x-oss-cdn-auth: success
 
 ### 8.2 路线结论
 
-| 路线 | 能支撑「搜索」 | 能支撑「全剧集」 | 能支撑「播放直链」 | 成本 |
-|---|---|---|---|---|
-| App API（需 native 签名） | 是 | 是 | 是 | 高，易失效 |
-| Web API | 否（msToken + a_bogus） | 否（仅 3–4 集预览） | **是（无签名）** | 低 |
-| 分享链接 + Web 取链 | 否 | 否（只有分享的那一集） | 是 | 低 |
+| 路线                      | 能支撑「搜索」          | 能支撑「全剧集」       | 能支撑「播放直链」 | 成本       |
+| ------------------------- | ----------------------- | ---------------------- | ------------------ | ---------- |
+| App API（需 native 签名） | 是                      | 是                     | 是                 | 高，易失效 |
+| Web API                   | 否（msToken + a_bogus） | 否（仅 3–4 集预览）    | **是（无签名）**   | 低         |
+| 分享链接 + Web 取链       | 否                      | 否（只有分享的那一集） | 是                 | 低         |
 
 → 本 epic 原定范围（搜索 + 分集 + 全剧点播）在「不逆向 App 签名」的前提下**无法达成**，需要维护者重新拍板范围或暂停。
 
@@ -123,15 +123,16 @@ x-oss-cdn-auth: success
 
 拿 1.5 小时前抓到的 `/reading/bookapi/search/tab/v` 原始请求（含全部请求头）在 `curl`/urllib 回放：
 
-| 实验 | 结果 |
-|---|---|
-| 全头回放（1.5 小时后） | 200，`code:0`，返回 `search_tabs` → **签名不随时间过期（≥1.5h 仍有效）** |
-| 删 `x-argus` / `x-gorgon` / `x-ladon` / `x-khronos` / `x-ss-stub` | 仍然 200 有数据 → **这五个头本接口不校验** |
-| 删 `x-helios` | 200 但空体 → **必需** |
-| 删 `x-medusa` | 200 但空体 → **必需** |
-| 改 `query` / `offset` / `device_id` 任一参数 | 200 但空体 → **签名绑定完整 URL** |
+| 实验                                                              | 结果                                                                     |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| 全头回放（1.5 小时后）                                            | 200，`code:0`，返回 `search_tabs` → **签名不随时间过期（≥1.5h 仍有效）** |
+| 删 `x-argus` / `x-gorgon` / `x-ladon` / `x-khronos` / `x-ss-stub` | 仍然 200 有数据 → **这五个头本接口不校验**                               |
+| 删 `x-helios`                                                     | 200 但空体 → **必需**                                                    |
+| 删 `x-medusa`                                                     | 200 但空体 → **必需**                                                    |
+| 改 `query` / `offset` / `device_id` 任一参数                      | 200 但空体 → **签名绑定完整 URL**                                        |
 
 结论：
+
 - 真正要复现的只有 **`x-helios` + `x-medusa`** 两个头，比原先六个头窄很多，RE 目标显著缩小；
 - 签名与完整 URL（含全部 query）绑定，不能跨请求复用；
 - 签名不随 Unix 时间戳校验（可排除 `x-khronos` 类时间签名作为必需项）。
@@ -148,6 +149,7 @@ x-oss-cdn-auth: success
 目标：用 `qemu-system-aarch64` 跑 Android 12 arm64 系统镜像，让 arm64 native 原生执行，从而能 hook `libmetasec_ml.so`。
 
 结果：
+
 - `kernel-ranchu`（arm64，5.10）能正常启动，virtio-blk 正确枚举出 `vda`(system/super) / `vdb`(vendor) / `vdc`(userdata)，`-M virt` + `cortex-a57` + TCG 可用；
 - 补一个 GPT label 为 `metadata` 的虚拟盘后，init 通过 first-stage，apexd 挂载 APEX，甚至出现过 `console:/ $` shell；
 - 但随后 `init` 以 `apexd-failed` 重启进入循环：模拟器镜像的 `/data` 依赖它自己的 `metadata` + 加密密钥布局，通用 QEMU 启动拼不出来；
@@ -186,16 +188,19 @@ x-oss-cdn-auth: success
 #### 11.3 换用 Cuttlefish ARM64 镜像验证通过（同日）
 
 已从 Google Android CI（`aosp-android-latest-release`，Build `16968706`）拉取官方 ARM64 Cuttlefish 镜像与同构建 x86_64 宿主机工具包到 `/root/cuttlefish-arm64/`：
+
 - 镜像：`aosp_cf_arm64_only_phone-img-16968706.zip`（原生 `arm64-v8a` / `aarch64`，Linux 6.12，Android 17 / API 37，`minigbm` + `virtio-gpu-pci` + `guest_swiftshader`）
 - 工具：`cvd-host_package.tar.gz`（来自 `aosp_cf_x86_64_only_phone-userdebug` Build `16968706`）
 
 宿主机适配与一键启动脚本已固化在 `/root/cuttlefish-arm64/start-arm64.sh`：
+
 1. 补齐 `/usr/lib/cuttlefish-common/bin/capability_query.py` 以声明支持 `qemu_cli`；
 2. 建立 `cvdnetwork` 组、加载 `vhost_vsock` 内核模块、创建 `cvd-wtap-01`/`cvd-mtap-01`/`cvd-etap-01` TAP 接口；
 3. 通过 `/root/cuttlefish-arm64/qemu-wrapper/qemu-system-aarch64` 剔除 QEMU 10 上协议不兼容的可选 `vhost-user-input-pci`（`switches0`/`rotary0`），其余 VirtIO 设备保持默认；
 4. 启动参数：`-vm_manager=qemu_cli -gpu_mode=guest_swiftshader -device_external_network=tap -cpus=4 -memory_mb=4096`。
 
 **实测结果（全部通过）**：
+
 - `sys.boot_completed = 1`、`init.svc.bootanim = stopped`；
 - `uname -m = aarch64`、`ro.product.cpu.abi = arm64-v8a`、`ro.build.version.release = 17`（API 37）；
 - `SurfaceFlinger`、`composer3-service.ranchu`、`mapper/minigbm`、`SystemServer`、`com.android.systemui`、`com.android.launcher3` 全部稳定运行无崩溃；
@@ -213,12 +218,12 @@ x-oss-cdn-auth: success
 
 ### 11.5 Cuttlefish 网络修复尝试（2026-12-01 晚）
 
-| 尝试 | 结果 |
-|---|---|
+| 尝试                                                                              | 结果                                                                                                                                        |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | tap 模式 + 宿主机 dnsmasq（`cvd-etap-01 192.168.98.1/24`，DHCP 192.168.98.10-50） | dnsmasq 零 DHCP 报文；`EthernetTracker` 能看到 `eth1` 且注册了 ETHERNET 能力，但没有任何 IpClient/DhcpClient 日志，`IP Configurations` 为空 |
-| 手工 `ip addr` + 默认路由 + `ip rule lookup main` | 上一轮可 ping 通网关；本轮 `ping` 直接 `Network is unreachable`（Android 策略路由未命中） |
-| `-enable_wifi=true -enable_tap_devices=true` 重启 | guest 内 `cmd wifi` 服务不存在（`Can't find service: wifi`），`init.svc.hostapd` 为空，Wi-Fi 路径不可用 |
-| slirp 模式 | qemu 侧 OK（`net0→buried_eth0 192.168.97.0/24`、`net1→eth1 10.0.1.1/24`），guest 侧仍无 Android 网络 |
+| 手工 `ip addr` + 默认路由 + `ip rule lookup main`                                 | 上一轮可 ping 通网关；本轮 `ping` 直接 `Network is unreachable`（Android 策略路由未命中）                                                   |
+| `-enable_wifi=true -enable_tap_devices=true` 重启                                 | guest 内 `cmd wifi` 服务不存在（`Can't find service: wifi`），`init.svc.hostapd` 为空，Wi-Fi 路径不可用                                     |
+| slirp 模式                                                                        | qemu 侧 OK（`net0→buried_eth0 192.168.97.0/24`、`net1→eth1 10.0.1.1/24`），guest 侧仍无 Android 网络                                        |
 
 结论：Cuttlefish 的 guest 网络没有被 Android 的 ConnectivityService 接管（Ethernet 无 IP 供给、Wi-Fi 服务缺失），红果停在启动图、`libmetasec_ml.so`/`libsscronet.so` 不加载，native hook 无法开始。继续需要按 Cuttlefish 官方网络拓扑补齐（hostapd/wmediumd 或 Ethernet IpClient 配置），或改用实体/云 arm64 设备。
 
@@ -230,10 +235,12 @@ x-oss-cdn-auth: success
 2. **宿主机侧**：宿主机 `iptables INPUT` 默认策略为 `DROP`，缺少 `cvd-etap-01` 上的 UDP 67/68（DHCP）和 UDP/TCP 53（DNS）放行规则；同时 `cvd-etap-01` 残留了 `/30` 与 `/24` 双地址。
 
 **修复与固化**：
+
 - 新增幂等脚本 `/root/cuttlefish-arm64/setup-net.sh`（支持 `host` / `guest` / `all`）：清理 `cvd-etap-01` 仅保留 `192.168.98.1/24`，补齐宿主机 `INPUT`（DHCP/DNS/ICMP）+ `FORWARD` + `MASQUERADE`，持久化 `/root/cuttlefish-arm64/dnsmasq-cvd.conf` 分配 `192.168.98.10-50/24`（网关 `192.168.98.1`、DNS `223.5.5.5, 1.1.1.1`），并在 guest 启动后将 `eth1` 重命名为 `eth2`（ADB 走 vsock，不受影响）。
 - 已接入 `/root/cuttlefish-arm64/start-arm64.sh`，后续重启 Cuttlefish 自动拉通网络。
 
 **实测结果（全部通过）**：
+
 - `dnsmasq` 完成 `DHCPDISCOVER → DHCPOFFER → DHCPREQUEST → DHCPACK`，guest `eth2` 获配 `192.168.98.10/24`；
 - `dumpsys connectivity`：`Active default network: 100`，`ni{Ethernet CONNECTED}`，能力含 `INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&VALIDATED`，状态 `IS_VALIDATED`；
 - `dumpsys dnsresolver`：`NetId: 100`，`223.5.5.5` 解析成功（~6ms RTT），`1.1.1.1` DoT `status{success}`；
@@ -278,11 +285,11 @@ com.dragon.read.app.launch.task.h1.e
 
 #### 11.9.1 基线对照（确认是反调试而非 App 自身崩溃）
 
-| 场景 | 结果 |
-|---|---|
-| 不挂 frida，直接启动 | `pid` 45s 与 75s 相同（14244），进程稳定 |
-| 挂 frida + 短时拦截 RegisterNatives + hook metasec 入口 | 进程很快 `SIGSEGV` 退出 |
-| 挂 frida + Java 层替换 `ms.bd.c.*` 方法 | 同样 `SIGSEGV`（故障地址固定 `0x91f89f98`） |
+| 场景                                                    | 结果                                        |
+| ------------------------------------------------------- | ------------------------------------------- |
+| 不挂 frida，直接启动                                    | `pid` 45s 与 75s 相同（14244），进程稳定    |
+| 挂 frida + 短时拦截 RegisterNatives + hook metasec 入口 | 进程很快 `SIGSEGV` 退出                     |
+| 挂 frida + Java 层替换 `ms.bd.c.*` 方法                 | 同样 `SIGSEGV`（故障地址固定 `0x91f89f98`） |
 
 → 红果的 MetaSec 对 frida 有主动检测/自毁；**动态 hook 需要先做反检测**，否则拿不到按 URL 的签名。
 
@@ -297,14 +304,14 @@ NetworkParams.tryAddSecurityFactor(url, headers)   // headers: Map<String, List<
 
 **端到端验证**：取之前抓到的真实搜索 URL（2296 字符、20 个请求头），用预言机重新签名后从宿主机请求：
 
-| 结果 | 值 |
-|---|---|
-| HTTP | 200 |
-| Content-Encoding | gzip |
-| 解压后大小 | 96825 字节 |
-| `code` | 0 |
-| `search_tabs` | 3 个，综合 8 条 |
-| 首条 | 标题/`vid`/`series_id`/`duration` 齐全 |
+| 结果             | 值                                     |
+| ---------------- | -------------------------------------- |
+| HTTP             | 200                                    |
+| Content-Encoding | gzip                                   |
+| 解压后大小       | 96825 字节                             |
+| `code`           | 0                                      |
+| `search_tabs`    | 3 个，综合 8 条                        |
+| 首条             | 标题/`vid`/`series_id`/`duration` 齐全 |
 
 对照：不带签名时同一 URL 返回 **200 + 空体**。
 
@@ -316,13 +323,23 @@ NetworkParams.tryAddSecurityFactor(url, headers)   // headers: Map<String, List<
 
 目标：把签名算法抽出来，脱离 App 在浏览器里自行生成 `x-helios` / `x-medusa`。
 
-静态证据：
-- jadx 全量反编译（`materials/hongguo-drama/jadx-out`，739MB）中 **没有任何** `x-helios` / `x-medusa` / `a_bogus` / `msToken` 字面量；
-- 头名与算法都在 `libmetasec_ml.so`（4.5MB，stripped，仅导出 `JNI_OnLoad`）；
-- 该库中 **没有** AES S-box、SHA-256 常量等标准实现特征，平均熵 5.28、存在高熵块 —— 符合 VM/加固特征，不是「普通 ARM64 + 可识别的加密库」。
+复核证据：
 
-结论：
-- **App 侧签名**：要在纯浏览器复现，等于逆向 Metasec 的 VM，属于周级、随版本失效的工作，且成功率不确定；
-- **Web 侧**：`msToken` + `a_bogus` 是网页 JS 生成的（可从 `hongguoduanju.com` 的前端包里抽出来改写），这条路天然满足「无 App、纯浏览器」；代价是网页端只给 3–4 集预览，全剧集只在 App 内。
+- `/tmp/jadx-run3.log` 的末条进度记录为 77,569 / 118,206（65%），最终报告 656 个错误，进程退出码为 3。字面量搜索只覆盖已生成的源码，不能据此判断完整 APK 中是否存在对应实现。
+- 库的导出符号、常量搜索和熵统计不足以确认 VM 虚拟化，也不足以定位全部签名逻辑。注入实验中的 `SIGSEGV` 原因同样未定。
+- §11.10 的搜索样本成功使用了正在运行的 App。浏览器独立执行和跨版本兼容性均无实测结果，开发工期和失效率也无法据此估计。
+- 网页端的 3–4 集预览来自本次样本，不能推广为所有剧目或账号的固定上限。
 
-→ 需要维护者在「纯浏览器但只有预览集」与「完整功能但依赖一台常驻设备/逆向 VM」之间取舍。
+接入判定：无需 App 常驻是维护者的要求。完整搜索、分集和点播仍待平台提供可供第三方浏览器集成的接口或 SDK，并验证实际权限、分集范围和外部播放器兼容性。
+
+## 12. 静态分析结果（2026-12-02，android-reverse-engineering）
+
+- 输出：`materials/hongguo-drama/jadx-out/`（820MB，109,473 个 `.java`；`--no-res`，未解包资源）
+- 工具报告：656 个反编译错误，属正常量级（Kotlin/协程/合成类），结论只基于已成功生成的文件
+- 清单（来自 `decoded/AndroidManifest.xml`）：`com.phoenix.read`，48 个权限，117 个 `android:exported="true"` 组件
+- 网络栈：`com.ttnet.org.chromium.net.impl`（67 个类，Cronet/TTNet）+ `com.bytedance.frameworks.baselib.network.http`（`NetworkParams`、`BaseHttpRequestInfo`、`OkHttp3SecurityFactorInterceptor`）
+- 主要域名（去重计数前 6）：`lf3-reading.fqnovelpic.com`(110)、`reading.snssdk.com`(65)、`lf3-static.bytednsdoc.com`(51)、`p3-novel.byteimg.com`(37)、`mon.snssdk.com`(31)、`api5-normal-sinfonlinea.fqnovel.com`(21)
+
+结论（对「纯浏览器、不依赖 App」目标）：
+- 请求签名经 `NetworkParams.tryAddSecurityFactor` 进入 native，Java 层不持有算法；反编译不能提供可移植到浏览器的实现；
+- 因此该目标仍取决于平台是否提供可供第三方页面使用的接口/SDK，静态分析本身无法替代。
