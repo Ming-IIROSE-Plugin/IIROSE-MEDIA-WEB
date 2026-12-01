@@ -210,3 +210,14 @@ x-oss-cdn-auth: success
   - slirp 模式下 qemu 设备映射为 `net0→buried_eth0(192.168.97.0/24)`、`net1→eth1(10.0.1.1/24)`；手工给 eth1 配 `10.0.1.2/24` + 默认路由 + `ip rule lookup main` 后，`ping 223.5.5.5` 仍不通，DNS 也无法解析。
   - 结果：红果停在启动图，`libmetasec_ml.so` / `libsscronet.so` 根本未加载，native hook 无从下手（`Process.findModuleByName` 均失败）。
 - 结论：下一步必须先让 Cuttlefish 的 guest 网络被 Android 接管（Ethernet service 或 wmediumd/hostapd 的 Wi-Fi），或者改用原生 arm64 实体机/云手机；否则签名库不会加载。
+
+### 11.5 Cuttlefish 网络修复尝试（2026-12-01 晚）
+
+| 尝试 | 结果 |
+|---|---|
+| tap 模式 + 宿主机 dnsmasq（`cvd-etap-01 192.168.98.1/24`，DHCP 192.168.98.10-50） | dnsmasq 零 DHCP 报文；`EthernetTracker` 能看到 `eth1` 且注册了 ETHERNET 能力，但没有任何 IpClient/DhcpClient 日志，`IP Configurations` 为空 |
+| 手工 `ip addr` + 默认路由 + `ip rule lookup main` | 上一轮可 ping 通网关；本轮 `ping` 直接 `Network is unreachable`（Android 策略路由未命中） |
+| `-enable_wifi=true -enable_tap_devices=true` 重启 | guest 内 `cmd wifi` 服务不存在（`Can't find service: wifi`），`init.svc.hostapd` 为空，Wi-Fi 路径不可用 |
+| slirp 模式 | qemu 侧 OK（`net0→buried_eth0 192.168.97.0/24`、`net1→eth1 10.0.1.1/24`），guest 侧仍无 Android 网络 |
+
+结论：Cuttlefish 的 guest 网络没有被 Android 的 ConnectivityService 接管（Ethernet 无 IP 供给、Wi-Fi 服务缺失），红果停在启动图、`libmetasec_ml.so`/`libsscronet.so` 不加载，native hook 无法开始。继续需要按 Cuttlefish 官方网络拓扑补齐（hostapd/wmediumd 或 Ethernet IpClient 配置），或改用实体/云 arm64 设备。
