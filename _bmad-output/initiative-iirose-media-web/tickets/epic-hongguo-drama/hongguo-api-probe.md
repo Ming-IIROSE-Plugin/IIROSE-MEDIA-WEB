@@ -142,3 +142,15 @@ x-oss-cdn-auth: success
 - dex 里的 `Helios` 是字节隐私合规 SDK（`com.bytedance.helios.*`），与签名头无关；`x-medusa` 在 dex 与所有 `.so` 的明文中都不存在，说明头名与算法都在 native 且做了字符串混淆。
 - `libmetasec_ml.so` 已 strip、无导出签名符号；x86_64 模拟器下 arm64 代码为翻译执行，frida 无法 hook 其 native 函数。
 - 结论：**本机现有基础设施无法动态定位签名生成点**。可行动路径只剩：arm64 原生执行（QEMU TCG / 云手机）、纯静态逆向 VM、或用「模拟器驱动的签名预言机」（UI 自动化让 App 自己签名，再抓头转发）。
+
+### 11. arm64 全模拟尝试（2026-12-01）
+
+目标：用 `qemu-system-aarch64` 跑 Android 12 arm64 系统镜像，让 arm64 native 原生执行，从而能 hook `libmetasec_ml.so`。
+
+结果：
+- `kernel-ranchu`（arm64，5.10）能正常启动，virtio-blk 正确枚举出 `vda`(system/super) / `vdb`(vendor) / `vdc`(userdata)，`-M virt` + `cortex-a57` + TCG 可用；
+- 补一个 GPT label 为 `metadata` 的虚拟盘后，init 通过 first-stage，apexd 挂载 APEX，甚至出现过 `console:/ $` shell；
+- 但随后 `init` 以 `apexd-failed` 重启进入循环：模拟器镜像的 `/data` 依赖它自己的 `metadata` + 加密密钥布局，通用 QEMU 启动拼不出来；
+- 官方 emulator 的 `qemu-system-aarch64-headless` 是 fork，不接受标准 `-M`，必须由 launcher 下发完整设备图；而 launcher 在 x86_64 上硬性拒绝 arm64 镜像。
+
+结论：**用现成模拟器镜像在通用 QEMU 上稳定启动 arm64 Android，属于镜像工程工作（GSI + vendor + 格式化 data + 加密配置），不是本次会话能完成的**。到此为止，动态 native hook 需要外购条件（root 云手机/arm64 实体机）。
