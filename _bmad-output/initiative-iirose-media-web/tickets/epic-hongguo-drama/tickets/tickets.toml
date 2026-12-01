@@ -1,5 +1,17 @@
-# epic-hongguo-drama 拆分表（按构建顺序，4 个条目；2026-12-01 由 Sofia 切分）
+# epic-hongguo-drama 拆分表（2026-12-01 由 Sofia 切分；2026-12-01 追加 Entry 5「App 签名可行性研究」，排在 Entry 1 之前）
 # 1 为摸底 Spike（需维护者账号与 APP 抓包）；2 为曳光弹；3、4 挂在 2 之后单车道串行，避免平台类与设置层同文件冲突。
+
+[[entry]]
+id = 5
+type = "spike"
+title = "App 请求签名（Argus/Gorgon 家族）可行性与复现研究"
+description = "红果 App 的 API 依赖 x-argus / x-gorgon / x-ladon / x-khronos / x-helios / x-medusa 六个签名头（libmetasec_ml.so，字节 Metasec），无签名时接口返回 200 空体。本研究定位签名入口、评估该库的保护强度（混淆 / VM / 反调试），并给出可复现的签名生成方案，或给出带证据的不可行结论。"
+verify = "能用自己生成的签名（非 App 抓包回放）请求 /reading/bookapi/search/tab/v 与 /novel/player/video_model/v1/，拿到 200 且非空 JSON；或输出带证据的不可行结论并由维护者确认。"
+covers = ["R6"]
+after = []
+hitl = false
+risk = "high"
+refine = true
 
 [[entry]]
 id = 1
@@ -20,7 +32,7 @@ title = "搜索与单集点播闭环（曳光弹）"
 description = "消费 Entry 1 的接口与直链结论，视频模式搜索红果短剧，结果区展示剧名、封面、总集数与单集时长；点开单集经 guardedRequest 发出点播报文并在宿站房间起播，失败走 reportFailure 给出明确提示，并向 Entry 3 交接平台类与结果区入口。"
 verify = "真站视频模式搜索关键词后结果区出现红果短剧卡片（含剧名、封面、总集数、时长），点播单集后房间起播且卡片可见；断网或接口失败时出现失败提示且不误发报文。"
 covers = ["R1", "R3", "R7"]
-after = [1]
+after = [1, 5]
 hitl = false
 risk = "medium"
 refine = true

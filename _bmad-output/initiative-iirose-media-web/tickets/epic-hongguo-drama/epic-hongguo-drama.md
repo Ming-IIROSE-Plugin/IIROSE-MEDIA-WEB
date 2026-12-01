@@ -73,3 +73,4 @@ risk: high
 - Open question: 直链是否绑定 UA / Referer / Cookie / IP，现有 CORS 代理能否满足；由 Entry 1 回答。
 - Open question: 分集列表是否接口分页、是否需要逐集取详情；由 Entry 1 回答。
 - Assumption: 宿站播放器可播放红果直链的媒体形态（HLS / MP4）；若摸底发现为加密流或 DRM，本 epic 范围需降级并由维护者重新拍板。
+- Decision: 2026-12-01 路线拍板：**投入逆向 App 签名**。Web 路线实测只够「取播放直链」（无签名），搜索被 `msToken`+`a_bogus` 的 JS 签名挡住、登录后仍只给 3–4 集预览，因此「搜索 + 全剧集」只能走 App 签名。签名头为 `x-ladon` / `x-khronos` / `x-argus` / `x-gorgon` / `x-helios` / `x-medusa`（`libmetasec_ml.so`），属字节 Argus/Gorgon 家族。
