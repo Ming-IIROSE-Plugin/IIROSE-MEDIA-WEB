@@ -248,3 +248,24 @@ x-oss-cdn-auth: success
   - `libsscronet.so`、`libttboringssl.so`、`liblynxsecurity.so`
 - 已尝试 hook `Cronet_ClientOpaqueData_do_sign_get/set`、`Cronet_CertVerify_DoVerifyV2`，触发首页刷新后 **零调用** —— 说明 x-helios/x-medusa 不在这几个导出里。
 - 下一步：hook `libmetasec_ml.so` 的 `JNI_OnLoad`、拦截 `RegisterNatives` 拿到被注册的 native 方法名，再对签名入口做入参/返回值抓取；或用系统证书 + 透明代理 + `Cronet_CertVerify_DoVerifyV2` 返回成功的方式直接看解包后的 HTTP/2 头。
+
+### 11.8 签名入口定位（2026-12-01 21:0x）
+
+在 Cuttlefish ARM64（Android 17）上用 frida 拦截 ART 的 `RegisterNatives`，拿到各 so 注册的全部 native 方法：
+
+- `libmetasec_ml.so` 只注册了 **1 个** native 方法：
+  `a (IIJLjava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;`
+- 启动阶段被调用两次：`(0x01000003, 0)`、`(0x05000001, 0x10000003)`，`String` 参数为 null —— 属于 TTNet 初始化取 token，不是按 URL 签名。
+- 调用它的 Java 栈（真机实测）：
+
+```
+ms.bd.c.k3.a(Native Method)
+ms.bd.c.i3.b(SourceFile:33882167)
+ms.bd.c.r2.a(SourceFile:50922348)
+java.lang.reflect.Method.invoke
+com.bytedance.frameworks.baselib.network.TTNetInitMetrics.g
+com.bytedance.ttnet.TTNetInit.tryInitTTNet
+com.dragon.read.app.launch.task.h1.e
+```
+
+结论：签名实现位于混淆包 **`ms.bd.c.*`**（`k3` 是 native 入口，`i3`/`r2` 是 Java 包装）。`x-helios`/`x-medusa` 的按 URL 签名应在这条链的其它方法里，下一步直接 hook `ms.bd.c.r2` / `ms.bd.c.i3` 的全部方法，筛出 String→String 的调用即可拿到「URL → 签名」对。
