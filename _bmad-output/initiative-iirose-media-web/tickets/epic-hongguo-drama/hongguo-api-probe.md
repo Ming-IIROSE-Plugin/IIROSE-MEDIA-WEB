@@ -161,3 +161,52 @@ x-oss-cdn-auth: success
 - 改 `/vendor/etc/fstab.ranchu`（去掉 `/data` 的 `fileencryption/quota/fsverity`，改成 `formattable`）并重建 vendor 镜像，`/data` 仍走 `vold cryptfs mountFstab` 且失败——说明实际 `/vendor` 来自 `super` 内的逻辑分区，改 `vendor.img` 不生效；
 - 把模拟器自带的 `encryptionkey.img` 作为 metadata 设备、`userdata-qemu.img` 作为 `/data`，并按 virtio-mmio 槽位调整设备顺序，最后在 3 秒内 `bootloader` 重启（设备图不完整，init 早退）。
 - 结论：**必须重新打包 `super` 里的 vendor 分区（lpunpack/lpmake）或自己构建 GSI 镜像**，否则无法同时满足 `super` 逻辑分区、加密 `/data` 与 metadata 三者的布局要求。
+
+#### 11.2 复核与根因定位（同日）
+
+上述「必须重打包 `super` 才能挂载 `/metadata` 与 `/data`」的判断有误，实际已在不修改 `system.img`/`super`/`vendor.img` 的前提下完整跑通存储挂载、加密与 `adb` 连接，同时确认了两条 QEMU 路线的真实硬阻塞点：
+
+1. **为什么 §11 / §11.1 失败（三个定位错误）**：
+   - QEMU `-M virt` 按 CLI 顺序从高地址 `a003e00` 向下分配 `virtio-mmio` 槽位，而 Linux 内核按地址升序探测（与 CLI 逆序）。§11.1 传入 4 块盘时，只读的 `system.img` 落在了 `vdc` 上（导致 `vold cryptfs mountFstab /dev/block/vdc /data` 失败），`metadata` 落在 `a003e00` 而非 `fstab.ranchu` 要求的 `a003c00.virtio_mmio`。
+   - 调整设备顺序把 `encryptionkey.img` 放到 `a003c00` 后，因未传 `androidboot.boot_devices`，`first_stage_init` 只把 `a003c00` 视为启动设备，找不到另一块盘上的 `/dev/block/by-name/super`，于是在 3 秒内触发 `InitFatalReboot -> bootloader`。
+   - `vendor` 逻辑分区位于 `system.img` 的 `super` 中，修改独立 `vendor.img` 不会生效。
+
+2. **上游 QEMU 10.0.13 复测结果（已打通存储、加密、系统服务与 ADB）**：
+   - 使用 5 盘严格槽位映射：`system.img`（`a003e00`/`vde`）、可写 `encryptionkey.img` 副本（`a003c00`/`vdd`，提供 `metadata`）、`mkfs.ext4 -b 4096 -O encrypt,verity,quota,^orphan_file,^metadata_csum_seed` 格式化的 4G `userdata.img`（`a003a00`/`vdc`）、两块占位盘（`vdb`/`vda`）+ `virtio-net-device` + `virtio-gpu-pci`（`virtio-gpu-device` MMIO 会触发内核 `virtio_gpu(O)` oops），并传 `androidboot.boot_devices=a003e00.virtio_mmio,a003c00.virtio_mmio`。
+   - 仅在 `ramdisk.img` 副本的 `/system/etc/ramdisk/build.prop` 追加 `ro.hardware.vulkan=pastel`、`ro.hardware.egl=swiftshader`、`hwservicemanager.external.displays=0,720,1280,320,0`、`service.adb.tcp.port=5555`、`ro.adb.secure=0`。
+   - **实测通过**：`/metadata`（`vdd1`）、dm-default-key + FBE 加密 `/data`（`dm-4`）、`super` 逻辑分区（`dm-0..dm-3`）、`apexd`、`keystore2`、`vold`、`adbd`、`zygote64`、`surfaceflinger`、`system_server` 全部启动，`RanchuHwc` 成功初始化 `/dev/dri/card0`；配置 `eth0` 后 `adb connect 127.0.0.1:5555` 连上并确认 `uname -m = aarch64`、`ro.product.cpu.abi = arm64-v8a`、`su 0` root 可用。
+   - **真实阻塞点（图形/HAL 层）**：`android-31` `ranchu` 镜像的图形与传感器 HAL 强依赖 Google 私有设备——`GuestComposer::createDisplays` 调用 `cuttlefish::GetDeviceConfig()` 空指针解引用崩溃（`SIGSEGV` `0x18`，连带 `onrestart` 重启 `surfaceflinger` 和 `zygote`），且 `android.hardware.graphics.mapper@3.0-impl-ranchu.so` 因缺少 `/dev/goldfish_address_space` 调用 `abort()`（`camera`/`sensors` 同理），导致无法完成桌面 `sys.boot_completed=1`。
+
+3. **官方 `qemu-system-aarch64-headless`（Android Emulator 37.3.10）复测结果**：
+   - 绕过 `emulator` 外壳直接执行 `qemu-system-aarch64-headless -avd hgarm -accel off -qemu -M virt`（`ANDROID_I_WANT_MY_TCG=yes`）可避开架构检查与 `PCI bus not available for hda`，所有 goldfish 设备（`goldfish_address_space`/`goldfish_pipe`/`goldfish_sync`）、`/metadata`、`super` 均正常加载。
+   - **真实阻塞点（旧版 TCG 缺陷）**：其内置 QEMU 2.12 TCG 在执行 `libpuresoftkeymasterdevice.so` 中 `GenerateBcc+144` 的 128 位指令 `STP Q0, Q0, [X0]`（`0xad000000`）时确定性触发 `SIGSEGV`（`fault addr 0xfdffff8...`），即使通过自定义 339 字节静态 AArch64 `/init` 垫片在进 `init` 前写入 `/proc/sys/abi/tagged_addr_disabled=1` 关闭了 Android 12 指针标签（确认 `tagged_addr_ctrl: 0`、有效 `x0`），仍复现同一地址计算错误，致使 `keystore2` 无限崩溃，无法进入系统。
+
+结论：在 x86_64 宿主机上，该 `android-31` `ranchu` arm64 镜像面临双向不兼容——**上游 QEMU 10 有正确的 ARM64 TCG 但缺 goldfish 私有设备，Google 自带模拟器有 goldfish 设备但内置 QEMU 2.12 TCG 存在 ARM64 指令翻译缺陷**。若要在本机跑完整 ARM64 Android UI，需改用原生支持标准 `virtio-gpu` + `minigbm`（不依赖 goldfish 私有 HAL）的系统镜像（如 Cuttlefish / 支持 minigbm 的通用 ARM64 镜像），或直接使用 ARM64 真机/云手机。
+
+#### 11.3 换用 Cuttlefish ARM64 镜像验证通过（同日）
+
+已从 Google Android CI（`aosp-android-latest-release`，Build `16968706`）拉取官方 ARM64 Cuttlefish 镜像与同构建 x86_64 宿主机工具包到 `/root/cuttlefish-arm64/`：
+- 镜像：`aosp_cf_arm64_only_phone-img-16968706.zip`（原生 `arm64-v8a` / `aarch64`，Linux 6.12，Android 17 / API 37，`minigbm` + `virtio-gpu-pci` + `guest_swiftshader`）
+- 工具：`cvd-host_package.tar.gz`（来自 `aosp_cf_x86_64_only_phone-userdebug` Build `16968706`）
+
+宿主机适配与一键启动脚本已固化在 `/root/cuttlefish-arm64/start-arm64.sh`：
+1. 补齐 `/usr/lib/cuttlefish-common/bin/capability_query.py` 以声明支持 `qemu_cli`；
+2. 建立 `cvdnetwork` 组、加载 `vhost_vsock` 内核模块、创建 `cvd-wtap-01`/`cvd-mtap-01`/`cvd-etap-01` TAP 接口；
+3. 通过 `/root/cuttlefish-arm64/qemu-wrapper/qemu-system-aarch64` 剔除 QEMU 10 上协议不兼容的可选 `vhost-user-input-pci`（`switches0`/`rotary0`），其余 VirtIO 设备保持默认；
+4. 启动参数：`-vm_manager=qemu_cli -gpu_mode=guest_swiftshader -device_external_network=tap -cpus=4 -memory_mb=4096`。
+
+**实测结果（全部通过）**：
+- `sys.boot_completed = 1`、`init.svc.bootanim = stopped`；
+- `uname -m = aarch64`、`ro.product.cpu.abi = arm64-v8a`、`ro.build.version.release = 17`（API 37）；
+- `SurfaceFlinger`、`composer3-service.ranchu`、`mapper/minigbm`、`SystemServer`、`com.android.systemui`、`com.android.launcher3` 全部稳定运行无崩溃；
+- `adb` 通过 vsock 自动连上 `0.0.0.0:6520`，`adb root` 返回 `uid=0(root)`，`pm list packages` 返回 151 个系统包，`screencap` 可正常抓取 720×1280 画面。
+
+### 11.4 Cuttlefish ARM64（Android 17 / aarch64）复跑（2026-12-01）
+
+- 用 `start-arm64.sh` 重启 Cuttlefish ARM64：`sys.boot_completed=1`，`uname -m=aarch64`、`abi=arm64-v8a`、`sdk=37`，`adb root` 可拿到 `uid=0`。
+- 红果 APK 安装成功（`Success`，约 5.5 分钟，TCG 下较慢）；frida-server（arm64）推送并运行成功，`frida -U -p <pid>` 可附加。
+- **卡点**：Cuttlefish guest 没有 Android 认可的默认网络。
+  - `dumpsys connectivity`：`Active default network: none`
+  - slirp 模式下 qemu 设备映射为 `net0→buried_eth0(192.168.97.0/24)`、`net1→eth1(10.0.1.1/24)`；手工给 eth1 配 `10.0.1.2/24` + 默认路由 + `ip rule lookup main` 后，`ping 223.5.5.5` 仍不通，DNS 也无法解析。
+  - 结果：红果停在启动图，`libmetasec_ml.so` / `libsscronet.so` 根本未加载，native hook 无从下手（`Process.findModuleByName` 均失败）。
+- 结论：下一步必须先让 Cuttlefish 的 guest 网络被 Android 接管（Ethernet service 或 wmediumd/hostapd 的 Wi-Fi），或者改用原生 arm64 实体机/云手机；否则签名库不会加载。
