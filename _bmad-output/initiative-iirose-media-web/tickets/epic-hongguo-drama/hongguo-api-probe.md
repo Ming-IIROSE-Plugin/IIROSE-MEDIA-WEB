@@ -341,5 +341,62 @@ NetworkParams.tryAddSecurityFactor(url, headers)   // headers: Map<String, List<
 - 主要域名（去重计数前 6）：`lf3-reading.fqnovelpic.com`(110)、`reading.snssdk.com`(65)、`lf3-static.bytednsdoc.com`(51)、`p3-novel.byteimg.com`(37)、`mon.snssdk.com`(31)、`api5-normal-sinfonlinea.fqnovel.com`(21)
 
 结论（对「纯浏览器、不依赖 App」目标）：
+
 - 请求签名经 `NetworkParams.tryAddSecurityFactor` 进入 native，Java 层不持有算法；反编译不能提供可移植到浏览器的实现；
 - 因此该目标仍取决于平台是否提供可供第三方页面使用的接口/SDK，静态分析本身无法替代。
+
+## 13. 签名库逆向基线（2026-12-01 夜，静态 + 内存 dump）
+
+本节只记录**已验证的事实**与**可复现的手段**，用来支撑「纯浏览器」目标是否可做，不给结论性拍板。
+
+### 13.1 目标库没有加壳，静态分析是可行路线
+
+把运行中的 `libmetasec_ml.so`（Cuttlefish ARM64，pid 30178）按段 dump 后与磁盘文件逐页比对：
+
+| 段  | 相对模块基址 | 大小     | 与磁盘差异            |
+| --- | ------------ | -------- | --------------------- |
+| r-x | +0x0         | 0x3c1000 | **0 字节 / 961 页**   |
+| r-- | +0x3c4000    | 0x25000  | 45,740 字节（重定位） |
+| rw- | +0x3ec000    | 0x67000  | 运行期状态            |
+
+- r-x 段（含 `.text` + `.rodata`）运行时镜像与磁盘完全一致 ⇒ **没有运行时解密/自修改代码**，`JNI_OnLoad` 里的 `br x1` 属于反反汇编花指令，不是解密后跳转。
+- 结论：不需要先解决脱壳，可以直接对磁盘文件做静态分析。这是本轮相对 §11.11 最重要的修正。
+
+### 13.2 字符串表：XOR 助手可静态复现
+
+- 解密函数 `sub_17D5A4(src, dst, key)`：`dst[i] = src[i] ^ key[i]`，`key[i]==0` 终止。
+- 全 `.text`（603,989 条有效指令）中指向它的 `bl` 调用点共 **2,711** 处；用 `adrp/add` 回推 `x0/x1/x2` 三元组，成功解析并还原明文 **1,551** 条（脚本 `/root/hg-data/re/xor_strings.py`，输出 `/root/hg-data/re/strings_xor.txt`）。
+- 还原出的明文片段示例：`http_sign_gen_all`、`http_sign_init_all`、`http_reqsign`、`signv5_ctrl`、`d_signv5_ctrl.fixedvalue`、`signpath_count.maxcount`、`X-Neptune`、`X-Pluto`、`enable_sign_verify`、`METASEC`、`MSManagerUtils.cc`。⇒ 目录里确实有独立的「签名」子系统（signv5），但 `x-helios` / `x-medusa` 不在其中。
+- 其余 1,160 处调用点参数由运行期值拼装，静态回推失败，尚未覆盖。
+
+### 13.3 Java 侧常量全部可解，且不含头名
+
+`ms.bd.c.k3` 的 native 入口是**命令分发器**（`a(int op, int sub, long ctx, String key, Object payload)`），Java 侧所有字符串常量都靠它解密：
+
+- opcode `0x01000001` = 字符串解密（`key` 为十六进制键、`payload` 为密文字节）。
+- 用 frida RPC 直调（不替换任何方法）即可当解密预言机：`k3.a(0x01000001, 0, 0, "3b346d", {42,116,84,80})` → `"http"`。
+- 对 jadx 输出中 435 条 `a(1677721N, 0, 0L, "<hex>", byte[]{…})` 常量批量解密，**435/435 全部成功**（`/root/hg-data/dec/dex_strings.json`），内容集中在设备指纹与 root/多开检测（`IDeviceidInterface`、`SupplementaryDID`、`/data/adb/magisk`、`com.touchsprite.android` 等），**没有**任何签名头名。
+- 同一分发器另有两个业务 opcode：`0x03000001`（GET 签名，`NetworkParams` L699）、`0x06000001`（POST 签名，L703），`ctx` 取自 `g5.f462652a.f462667a`。库内部还大量调 `0x0100NNNN` 形命令（NNNN 为子功能号）。
+
+### 13.4 `x-helios` / `x-medusa` 只在运行期存在
+
+- 磁盘上（`.rodata` / `.data` / `libsscronet.so`）均无明文；`libsscronet.so` 里只有 `x-argus` / `x-gorgon` / `x-khronos` / `x-ladon` 四个明文头名。
+- 在运行中的进程里用 `Memory.scan` 扫 `rw-` 区间：`x-medusa` 命中 15 处、`x-helios` 命中 22 处（都在匿名堆页，前后是指针与其它串）。⇒ 头名属于**初始化阶段批量解密进堆**的那张表，和 §13.2 的逐串 XOR 不是同一套。
+- 因此「纯浏览器」要复现的不只是签名算法，还包括这张运行期字符串表（以及它依赖的设备指纹输入）。
+
+### 13.5 动态环境现状与代价
+
+- Cuttlefish ARM64（Android 17 / aarch64）可正常起 App、可 attach frida，`Memory.readByteArray` 按 64KB 分块读取所有段成功。
+- 缺陷：attach 后必自毁（tombstone `pid 27395` / 线程 `A-DelayTaskThre` / `pc=0x0` 空指针）；带 `frida-java-bridge` 的脚本更早，RPC 调用途中进程即退出（`tombstone_09`，栈里可见 `/memfd:frida-agent-64.so` 帧）。⇒ **一次 App 启动只够一次 attach**，且 Java 层调用窗口只有几秒，每次 dump / 取签名都要重启 App 并等待主界面。
+- 早期 `Memory.readByteArray` 一次性读 4MB 会报 `Permission denied` / `access violation`；分块读即可，属工具用法问题而非内存保护。
+- 本次未能复现 §11.10 的 Java RPC 预言机（同一份 `NetworkParams.tryAddSecurityFactor` 调用，脚本加载后进程即退出）。待确认是否 frida 17.30 + 独立 java-bridge 的 JVMTI 附着比 §11.10 时更易被检出；若要恢复预言机，方向是回退 frida 16 客户端/服务端或改用 spawn 模式。
+- 段布局要按 maps 实算，不要按文件偏移猜（r-- 在 +0x3c4000、rw 在 +0x3ec000）。
+
+### 13.6 还需完成的工作（「纯浏览器」缺口）
+
+1. 定位 native `a` 的实现地址：从 `JNI_OnLoad` 里的 `RegisterNatives` 调用链恢复 `JNINativeMethod` 三元组（name/sig 都是运行期解密，静态拿不到，需要在 JNI 表中反查）。
+2. 对 `0x03000001` 处理链路做**去平坦化**：全库有 1,353 处 `br` 型分发表（`ldr xN,[xT, xIdx, lsl #3]` → `br xN`，状态字按 6/5 位分组 `ubfx`），属 OLLVM 控制流平坦化，需符号执行（angr/Unicorn）逐函数还原真实 CFG。
+3. 复现输入侧：设备指纹（`device_id` / `iid` / `cdid` / `openudid` 等 80+ 公共参数）与 URL 规范化，必须与 App 完全一致，签名才过。
+4. 输出验证：用 §11.10 的预言机做差分（同 URL 重复签名、单字符改动、跨进程重启），先判定签名是否为「设备常量 + URL」的纯函数，再决定 JS 侧要不要携带设备常量表。
+
+现状：1–4 未完成，纯浏览器签名尚不可用；能立即复用的是 §11.10 的 App 预言机（`materials/hongguo-drama/signer/signer.py`）。
