@@ -5,7 +5,7 @@ title: "红果短剧接口与播放直链可行性摸底（Web + APP）"
 parent: epic-hongguo-drama
 covers: [R6]
 after: []
-refined: false
+refined: true
 hitl: true
 risk: high
 ---
