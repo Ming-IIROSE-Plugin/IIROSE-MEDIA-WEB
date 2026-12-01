@@ -285,3 +285,29 @@ com.dragon.read.app.launch.task.h1.e
 | 挂 frida + Java 层替换 `ms.bd.c.*` 方法 | 同样 `SIGSEGV`（故障地址固定 `0x91f89f98`） |
 
 → 红果的 MetaSec 对 frida 有主动检测/自毁；**动态 hook 需要先做反检测**，否则拿不到按 URL 的签名。
+
+### 11.10 签名预言机打通（2026-12-01 21:3x）★
+
+**方式**：不做任何 hook，只用 frida RPC 在该进程里直接调用 App 自己的签名入口：
+
+```java
+NetworkParams.tryAddSecurityFactor(url, headers)   // headers: Map<String, List<String>>
+// → X-Ladon / X-Khronos / X-Argus / X-Gorgon / X-Helios / X-Medusa
+```
+
+**端到端验证**：取之前抓到的真实搜索 URL（2296 字符、20 个请求头），用预言机重新签名后从宿主机请求：
+
+| 结果 | 值 |
+|---|---|
+| HTTP | 200 |
+| Content-Encoding | gzip |
+| 解压后大小 | 96825 字节 |
+| `code` | 0 |
+| `search_tabs` | 3 个，综合 8 条 |
+| 首条 | 标题/`vid`/`series_id`/`duration` 齐全 |
+
+对照：不带签名时同一 URL 返回 **200 + 空体**。
+
+**结论**：不需要逆向 native 算法，**签名可以按需生成**，且不触发 MetaSec 自毁（因为是纯调用，没有 hook 它的代码）。插件侧签名服务由此可行。
+
+**下一步**：把「frida RPC + 小 HTTP 服务」封装成签名服务（`POST /sign {url, headers} -> headers`），再验证 `video_detail`（POST 带 body，需 `x-ss-stub`=MD5(body)）与 `video_model` 取链。
