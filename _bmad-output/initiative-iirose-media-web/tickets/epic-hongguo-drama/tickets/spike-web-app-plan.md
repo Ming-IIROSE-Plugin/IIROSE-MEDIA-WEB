@@ -3,7 +3,7 @@ title: "红果短剧接口与播放直链摸底（APP 端）"
 type: chore
 ticket: "1"
 created: "2026-12-01"
-status: draft
+status: in-progress
 baseline_revision: ""
 route: oneshot
 route_source: auto
