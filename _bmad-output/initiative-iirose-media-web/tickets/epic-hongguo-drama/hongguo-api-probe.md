@@ -221,3 +221,20 @@ x-oss-cdn-auth: success
 | slirp 模式 | qemu 侧 OK（`net0→buried_eth0 192.168.97.0/24`、`net1→eth1 10.0.1.1/24`），guest 侧仍无 Android 网络 |
 
 结论：Cuttlefish 的 guest 网络没有被 Android 的 ConnectivityService 接管（Ethernet 无 IP 供给、Wi-Fi 服务缺失），红果停在启动图、`libmetasec_ml.so`/`libsscronet.so` 不加载，native hook 无法开始。继续需要按 Cuttlefish 官方网络拓扑补齐（hostapd/wmediumd 或 Ethernet IpClient 配置），或改用实体/云 arm64 设备。
+
+### 11.6 Cuttlefish 网络根因定位与修复通过（2026-12-01 晚）
+
+定位到两个叠加根因（缺一不可）：
+
+1. **Guest 侧（根本原因）**：Cuttlefish 的 `com.android.connectivity.resources.cuttlefish.overlay` 覆写了 `eth1` 的能力集，去掉了 `NOT_RESTRICTED` / `NOT_VPN` / `NOT_VCN_MANAGED` / `NOT_BANDWIDTH_CONSTRAINED`；导致 `EthernetNetworkFactory` 的 `NetworkOffer` 为 `Needed by []`，不匹配系统默认网络请求，**根本不会启动 `IpClient` / `DhcpClient`**（所以 dnsmasq 零报文、`ipClient: null`）。而 `EthernetTracker` 的接口匹配规则为 `(usb|eth)\d+`，把 `eth1` 重命名为 `eth2` 后会回落到完整默认 Ethernet 能力集，立即触发 `IpClient` 与 DHCP。
+2. **宿主机侧**：宿主机 `iptables INPUT` 默认策略为 `DROP`，缺少 `cvd-etap-01` 上的 UDP 67/68（DHCP）和 UDP/TCP 53（DNS）放行规则；同时 `cvd-etap-01` 残留了 `/30` 与 `/24` 双地址。
+
+**修复与固化**：
+- 新增幂等脚本 `/root/cuttlefish-arm64/setup-net.sh`（支持 `host` / `guest` / `all`）：清理 `cvd-etap-01` 仅保留 `192.168.98.1/24`，补齐宿主机 `INPUT`（DHCP/DNS/ICMP）+ `FORWARD` + `MASQUERADE`，持久化 `/root/cuttlefish-arm64/dnsmasq-cvd.conf` 分配 `192.168.98.10-50/24`（网关 `192.168.98.1`、DNS `223.5.5.5, 1.1.1.1`），并在 guest 启动后将 `eth1` 重命名为 `eth2`（ADB 走 vsock，不受影响）。
+- 已接入 `/root/cuttlefish-arm64/start-arm64.sh`，后续重启 Cuttlefish 自动拉通网络。
+
+**实测结果（全部通过）**：
+- `dnsmasq` 完成 `DHCPDISCOVER → DHCPOFFER → DHCPREQUEST → DHCPACK`，guest `eth2` 获配 `192.168.98.10/24`；
+- `dumpsys connectivity`：`Active default network: 100`，`ni{Ethernet CONNECTED}`，能力含 `INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&VALIDATED`，状态 `IS_VALIDATED`；
+- `dumpsys dnsresolver`：`NetId: 100`，`223.5.5.5` 解析成功（~6ms RTT），`1.1.1.1` DoT `status{success}`；
+- guest 内 root 与非特权 shell（uid 2000）均验证 `ping www.baidu.com` 与 HTTP 请求通畅，应用进程（`com.phoenix.read`、`webview_shell`）已建立公网 443 TCP 连接。
