@@ -238,3 +238,13 @@ x-oss-cdn-auth: success
 - `dumpsys connectivity`：`Active default network: 100`，`ni{Ethernet CONNECTED}`，能力含 `INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&VALIDATED`，状态 `IS_VALIDATED`；
 - `dumpsys dnsresolver`：`NetId: 100`，`223.5.5.5` 解析成功（~6ms RTT），`1.1.1.1` DoT `status{success}`；
 - guest 内 root 与非特权 shell（uid 2000）均验证 `ping www.baidu.com` 与 HTTP 请求通畅，应用进程（`com.phoenix.read`、`webview_shell`）已建立公网 443 TCP 连接。
+
+### 11.7 网络修复验证 + ARM64 原生 hook 环境就绪（2026-12-01 20:4x）
+
+- 网络（另一轮修复后复验）：guest `eth2` = `192.168.98.10/24`，`Active default network: 100`，`IS_VALIDATED`，DNS 走 `223.5.5.5`；`ss -tnp` 可见 `com.phoenix.read` 多条 `ESTAB ...:443`。
+- 红果在 Android 17 / aarch64 上已进入主界面（`MainFragmentActivity`），不再是启动图。
+- **native 库已加载**（此前 x86 模拟器上无法 hook 的部分）：
+  - `libmetasec_ml.so`（仅导出 `JNI_OnLoad`）
+  - `libsscronet.so`、`libttboringssl.so`、`liblynxsecurity.so`
+- 已尝试 hook `Cronet_ClientOpaqueData_do_sign_get/set`、`Cronet_CertVerify_DoVerifyV2`，触发首页刷新后 **零调用** —— 说明 x-helios/x-medusa 不在这几个导出里。
+- 下一步：hook `libmetasec_ml.so` 的 `JNI_OnLoad`、拦截 `RegisterNatives` 拿到被注册的 native 方法名，再对签名入口做入参/返回值抓取；或用系统证书 + 透明代理 + `Cronet_CertVerify_DoVerifyV2` 返回成功的方式直接看解包后的 HTTP/2 头。
