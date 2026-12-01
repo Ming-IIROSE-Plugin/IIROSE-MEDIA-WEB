@@ -39,3 +39,6 @@ _bmad/render/
 
 # Python 部署脚本的字节码缓存
 __pycache__/
+
+# 逆向/抓包素材（APK、HAR、证书），不入库
+materials/

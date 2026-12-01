@@ -1,0 +1,60 @@
+---
+title: "红果短剧接口与播放直链摸底（APP 端）"
+type: chore
+ticket: "1"
+created: "2026-12-01"
+status: draft
+baseline_revision: ""
+route: oneshot
+route_source: auto
+risk: high
+context:
+  - _bmad-output/initiative-iirose-media-web/tickets/epic-hongguo-drama/epic-hongguo-drama.md
+---
+
+<frozen-after-approval>
+
+## Intent
+
+**Problem:** 红果短剧的搜索、剧集详情、分集列表、播放直链、登录态与会员判定全部未知，宿站能否直接起播也未验证；14.2–14.4 都等这份结论。
+
+**Approach:** 只做 APP 端，全程在本机完成：先对 APK 做静态分析（端点、参数、签名相关 native 库），再在本机 Android 容器（Waydroid/redroid + ARM 翻译层）里运行 arm64 应用，用 mitmproxy 抓包、必要时 frida 解证书固定，跑通搜索 → 详情 → 分集 → 播放 → 登录；最后用真站 `@` 点播验证一条直链能否起播。结论写入 `hongguo-api-probe.md`。
+
+## I/O & Edge-Case Matrix
+
+| Scenario              | Input / State                  | Expected Output               | Error Handling                         |
+| --------------------- | ------------------------------ | ----------------------------- | -------------------------------------- |
+| 容器跑不起 arm64 应用 | 翻译层缺失或应用检测容器       | 记录崩溃日志与检测点          | 降级为静态分析 + 申请真机/Windows 环境 |
+| TLS 抓不到明文        | 应用级证书固定（MetaSec/Lynx） | 记录固定实现位置              | 用 frida 解 pin 后重试                 |
+| 直链绑定请求头        | 干净 `curl` 返回 403           | 逐项加 UA/Referer/Cookie 复测 | 写入直链边界表                         |
+| 直链加密              | m3u8 含 `EXT-X-KEY`            | 记录 key 获取方式与是否可播   | 记为不可播，触发范围变更               |
+| 签名不可复现          | 算法在 native（metasec）       | 记录卡点与替代方案            | 写入文档，不猜                         |
+
+</frozen-after-approval>
+
+## Implementation Notes
+
+（spike：oneshot 直接执行，边做边记发现）
+
+- 2026-12-01 APK：`com.phoenix.read` 7.4.7.32，minSdk 21 / targetSdk 35，**只有 arm64-v8a**，123 个 native 库，含 `libmetasec_ml.so`、`liblynxsecurity.so`、`libTuringYuvUtils.so`（设备指纹/风控）。
+- 2026-12-01 平台级 network-security-config 未配 pin-set，固定应在应用层；`debug-overrides` 信任 user CA，可尝试 `ro.debuggable=1` 路线。
+- 2026-12-01 宿主机：Debian 13，KVM 嵌套可用，`binder_linux` 模块可加载，磁盘余量 181G；未装 docker/waydroid。
+
+## Verification
+
+**Commands:**
+
+- `adb shell pm list packages | grep phoenix` -- 期望：容器内能看到 `com.phoenix.read`
+- `node _bmad-output/initiative-iirose-media-web/tickets/epic-hongguo-drama/probe/hongguo-h5.mjs` -- 期望：输出抓包摘要（WebView/H5 部分）
+- `grep -c "^## " _bmad-output/initiative-iirose-media-web/tickets/epic-hongguo-drama/hongguo-api-probe.md` -- 期望：≥ 6 个章节
+
+**Manual checks (if no CLI):**
+
+- 真站用 `@直链` 点播一条红果播放地址，记录是否起播、时长与封面表现，写进文档「宿站可播性」。
+
+## Implementation Notes (run log)
+
+- 2026-12-01 本机完成 APP 端抓包：Android 12 x86_64 模拟器（自带 libndk_translation 跑 arm64）+ 系统 CA + frida spawn 注入 unpinning + mitmproxy。
+- 关键结论：搜索 / 剧集详情（含整部剧 `video_list`）/ 批量取播放地址 / 付费状态全部抓到；直链为 TOS 签名 MP4，约 6 小时有效，无 Cookie/Referer/UA 也可 Range 拉流。
+- 未完成：真站 `@` 点播实测（自动化进房失败，非红果问题）；登录/会员接口未抓（需维护者账号）。
+- 原始抓包在 `/root/flows`（未入库），素材在 `materials/hongguo-drama/`（已 gitignore）。
