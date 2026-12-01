@@ -465,3 +465,70 @@ site=0x1885ec dst=0x452c90 '%s-%s-%s'
 对照 §14.4 的 `dec` 成功案例可知：真正被检出的不是「签名调用栈」，而是 **`frida-java-bridge` 的 JVMTI 附着**本身（`dec` 那次能成功，是因为附着后立刻返回、检测尚未命中）。⇒ 恢复预言机要么换用不走 JVMTI 的注入方式（自建 JNI 调用、或直接在 frida 里用 `NativeFunction` 调 `a`），要么先做反检测；在这之前，任何依赖 `Java.perform` 的实验都不可靠。
 
 这同时说明 §13.6 第 1 项（读 `ArtMethod`）在现状下不可行——它同样依赖 Java 桥。
+
+## 15. native `a` 定位完成（2026-12-01 深夜）
+
+§13.6 第 1 项已解决，路径与证据如下。
+
+### 15.1 注册点
+
+在 `.text` 里定位 `(*env)->RegisterNatives`（JNIEnv 函数表偏移 `0x6b8`）的真实调用点，得 `0x297708` 附近：
+
+```
+0x2976f0: ldr  x9, [x19]          ; x19 = JNIEnv*, x9 = functions
+0x2976f8: mov  x1, x24            ; clazz
+0x2976fc: mov  x2, x21            ; JNINativeMethod* (栈上)
+0x297708: stp  x8, x22, [x21]     ; methods[0].name / .signature
+0x29770c: ldr  x8, [x9, #0x6b8]   ; RegisterNatives
+0x297710: adrp x9, #0x297000
+0x297714: add  x9, x9, #0x890     ; 0x297890
+0x297718: str  x9, [x21, #0x10]   ; methods[0].fnPtr
+0x29771c: blr  x8                 ; RegisterNatives(env, clazz, methods, 1)
+```
+
+`w3 = 1`，与 §11.8 动态观察到的「只注册 1 个 native 方法」一致。⇒ **native `a` 的 JNI 入口 = `0x297890`**。
+
+### 15.2 入口形状与真实实现
+
+`0x297890` 只是重排参数并跳转：
+
+```
+mov x1, x0   ; env
+mov w0, w2   ; op         (k3.a 第 1 参)
+mov w2, w3   ; sub        (第 2 参)
+mov x3, x4   ; ctx        (第 3 参, jlong)
+mov x4, x5   ; String     (第 4 参)
+mov x5, x6   ; Object     (第 5 参)
+bl 0x2978d0 ; → LR+0x38
+...
+0x297910: b #0x188f58
+```
+
+⇒ **真实实现 = `0x188f58`**（`(op, env, sub, ctx, str, obj)` 打包成结构后调 `0x17dafc`）。
+
+这与 Java 侧调用形态完全吻合（`k3.a(50331649, 0, ctx, url, String[])`、`k3.a(16777217, 0, 0, key, byte[])`），可以把地址钉死。
+
+### 15.3 这就是 VM 的证据
+
+`0x188f58` 把参数打包后调用 `0x17dafc`，后者是**指令分派主循环**：
+
+```
+0x17dbcc: ldr  w8, [x0]        ; 取当前指令字
+0x17dbe4: and  x8, x8, #0x3f    ; opcode = 低 6 位
+0x17dbec: mov  w21, wzr
+0x17dbf0: add  x11, x11, x10    ; x10 = 混淆过的索引（orn/and/add/eor 常量链）
+0x17dbf4: add  x9, x9, x10
+0x17dbf8: add  x9, x9, #0x1f8
+```
+
+- 分派表是**两级**：`[x6,#0xc00]`（`.data` 0x3ecc00 处）与 `0x3f6718 / 0x3f6710`（`.bss`，运行期填充）；
+- 索引用 `orn/and/add/eor` 一串 64 位常量（`0x1040_0a02_6040_00a0`、`0x1440_0a06_6144_00a0`、`0xf06c_f406_9ebb_ff5f` …）做混淆，和 §13.4 里 1,353 处 `br` 分发表的常量同族；
+- 同一套索引算法在 `0x297918`、`0x1890a0` 等处重复出现（编译器内联的 `switch` 平坦化）。
+
+⇒ 结构确认：**指令流 + 6 位 opcode + 混淆索引的处理器表**，不是纯 OLLVM 平坦化，也不是可直接拷贝的字节码段（表在运行期填充）。
+
+### 15.4 它能带来什么
+
+- 入口既已确定，就不必再依赖 `ArtMethod` / `RegisterNatives` 现场，绕开了 §14.6 的 JVMTI 死结；
+- 下一步可以在**静态**上把 `0x17dafc` 的处理器表还原成 `opcode → handler` 映射，再用 Unicorn 单独执行 `0x188f58`（把设备常量从预言机/抓包里注入），逐步验证与真实签名一致；
+- 也可以据此给 Ghidra 的 `0x188f58`/`0x17dafc` 打注释（配合 §14.2 的地址→明文表）。
