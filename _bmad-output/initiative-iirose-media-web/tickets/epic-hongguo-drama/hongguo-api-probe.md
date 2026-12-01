@@ -269,3 +269,9 @@ com.dragon.read.app.launch.task.h1.e
 ```
 
 结论：签名实现位于混淆包 **`ms.bd.c.*`**（`k3` 是 native 入口，`i3`/`r2` 是 Java 包装）。`x-helios`/`x-medusa` 的按 URL 签名应在这条链的其它方法里，下一步直接 hook `ms.bd.c.r2` / `ms.bd.c.i3` 的全部方法，筛出 String→String 的调用即可拿到「URL → 签名」对。
+
+### 11.9 Java 层 hook 的稳定性问题（2026-12-01 21:1x）
+
+- 用 Java 层替换 `ms.bd.c.r2` / `ms.bd.c.i3` / `ms.bd.c.k3` 的方法实现、或 hook `java.lang.reflect.Method.invoke`，**App 均立即 `SIGSEGV`**（同一故障地址 `0x91f89f98`），说明红果的 MetaSec 对 Java 层 hook 有检测/自毁。
+- 更长时间的 `RegisterNatives` 拦截（挂 ART 内部函数指针）也会让进程随后崩溃；但**短时**拦截足以拿到注册表（已获得 `libmetasec_ml.so` 唯一 native 方法 `a(IIJLjava/lang/String;Ljava/lang/Object;)` 与 `ms.bd.c.*` 签名包）。
+- 结论：后续应尽量走 **native hook**（不碰 ART/JNI 表、不替换 Java 实现），并在拿到数据后立刻 detach；Java 层 hook 这条路在该 App 上不可靠。
