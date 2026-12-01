@@ -311,3 +311,18 @@ NetworkParams.tryAddSecurityFactor(url, headers)   // headers: Map<String, List<
 **结论**：不需要逆向 native 算法，**签名可以按需生成**，且不触发 MetaSec 自毁（因为是纯调用，没有 hook 它的代码）。插件侧签名服务由此可行。
 
 **下一步**：把「frida RPC + 小 HTTP 服务」封装成签名服务（`POST /sign {url, headers} -> headers`），再验证 `video_detail`（POST 带 body，需 `x-ss-stub`=MD5(body)）与 `video_model` 取链。
+
+### 11.11 「不依赖 App、纯浏览器」可行性评估（2026-12-01）
+
+目标：把签名算法抽出来，脱离 App 在浏览器里自行生成 `x-helios` / `x-medusa`。
+
+静态证据：
+- jadx 全量反编译（`materials/hongguo-drama/jadx-out`，739MB）中 **没有任何** `x-helios` / `x-medusa` / `a_bogus` / `msToken` 字面量；
+- 头名与算法都在 `libmetasec_ml.so`（4.5MB，stripped，仅导出 `JNI_OnLoad`）；
+- 该库中 **没有** AES S-box、SHA-256 常量等标准实现特征，平均熵 5.28、存在高熵块 —— 符合 VM/加固特征，不是「普通 ARM64 + 可识别的加密库」。
+
+结论：
+- **App 侧签名**：要在纯浏览器复现，等于逆向 Metasec 的 VM，属于周级、随版本失效的工作，且成功率不确定；
+- **Web 侧**：`msToken` + `a_bogus` 是网页 JS 生成的（可从 `hongguoduanju.com` 的前端包里抽出来改写），这条路天然满足「无 App、纯浏览器」；代价是网页端只给 3–4 集预览，全剧集只在 App 内。
+
+→ 需要维护者在「纯浏览器但只有预览集」与「完整功能但依赖一台常驻设备/逆向 VM」之间取舍。
