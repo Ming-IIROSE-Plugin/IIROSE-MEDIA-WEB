@@ -68,3 +68,4 @@ context:
 - 2026-12-03 离线签名跑通：修 `va_list`、改用「`[ctx+0x18]` 的 vptr == 0x3d67a0」选 ctx（本次 `0x5000aa38`），用抓包真实 URL+header 调 `0x03000001`，返回完整 `X-Argus/X-Gorgon/X-Helios/X-Khronos/X-Ladon/X-Medusa`，err=None。与抓包结构一致、值随设备参数不同。详见 §26。
 - 2026-12-03 输入面差分：跨进程同输入完全可复现；同进程重复同一 URL 时 Helios/Khronos/Argus/Ladon 不变、Gorgon/Medusa 变；改 query 或 path 时 Helios 全串不变、Gorgon 变。⇒ Helios 是设备级常量，Gorgon 覆盖 URL 且逐次变化。纯浏览器只需搬「设备常量 + 按请求哈希」两类，详见 §27。
 - 2026-12-03 Gorgon 构造点定位：header 在 `0x2a1294/0x2a1298` 逐字节拼接；Gorgon 值先在 `0x50017a00` 生成再 memcpy 到 header 表。尾巴不是 URL 的 SHA1/MD5（已逐一试算不匹配，堆里也无 20 字节摘要）。下一步按 §28.3 抓 append 来源。纯浏览器仍缺算法本体。
+- 2026-12-03 Gorgon 构造链追到 VM 边界：`0x1a7a20 ← 0x2b1f88 ← 0x1804d8(blr x8) ← 0x2adb84(bl 0x17dafc) ← 0x2a877c`，说明它由 `0x17dafc` 描述符驱动，不是普通函数。已见物料：明文 `1700000000-646637794-8662`、摘要 `c162eb0f…`、构建器 `0x26de48`。算法本体仍未提取，路线见 §29.4。
