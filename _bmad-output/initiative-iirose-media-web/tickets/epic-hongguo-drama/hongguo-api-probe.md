@@ -1044,3 +1044,50 @@ str  x8, [x19], #0x20      ; obj->vptr = 0x3d4910，x19 += 0x20（次基类在 +
 - 已确认：`0x03000001` 在模拟器里可完整执行并返回 header 数组，前提是传入**正确类型的 ctx**；
 - 未确认：真实 App 传给 `0x03000001` 的 `ctx` 是哪一个（`h5.f462667a` 的来源仍需与 `i3.a` 对照），以及为什么返回里只有 `X-Neptune` 而没有 `x-helios`/`x-medusa`（可能需要正确的设备参数或不同的 URL 归一化）；
 - 下一步：① 修 `h_vsnprintf` 的 `va_list` 语义；② 用抓包里的真实 URL 与 headers 复跑，对比返回；③ 在 `0x04000001` 后打印 6 个候选 ctx 的构造 PC，确认哪个是 Java 侧拿到的那个。
+
+## 26. 离线原生签名跑通：`0x03000001` 返回完整 header 集（2026-12-03）
+
+### 26.1 两个修正
+
+1. **`va_list`**：`emul.py` 里 `h_vsnprintf = h_snprintf` 是把 `va_list` 指针当参数用，格式化出的字符串尾部会混进栈字节。改为按 AAPCS64 解 `va_list`（`gr_top + gr_offs` 起、每个 GP 参数 +8），并补 `__vsnprintf_chk` / `__vsprintf_chk` 的正确参数位。
+2. **ctx 选择**：不再用 `0x04000002` 的返回值。初始化后扫描堆，找 `[p+0x18]` 指向的对象的 `vptr == 0x3d67a0`（6 槽，slot 4 = `0x2a80a4`，`sret(x8) fn(this, x1, x2, w3)`）。本次是 `0x5000aa38`；同一轮里有 3～6 个结构相同的候选，只有真正被初始化过的那个能跑完全程。
+
+### 26.2 实跑
+
+输入：`/root/flows/083905_POST_…comment_list….json` 的真实 URL + 该请求的全部 header（name/value 数组）。
+
+```
+op=0x03000001 sub=0 ctx=0x5000aa38 url=<抓包 URL> headers=<抓包 header 对>
+ret = String[]，err=None，922 次 JNI，26.2s
+```
+
+返回（节选）：
+
+```
+X-Argus    APFTZQ==
+X-Gorgon   8404a01b0000ddfdb16decaed42c6843c9c9971080aeff0ec72e
+X-Helios   NBIAAD9ZCQtjGBxa5K7Q1JhHGTG9UpEM1kwLcQUF7Mat2KPy
+X-Khronos  1700000000
+X-Ladon    52uSSg==
+X-Medusa   BfFTZS26HK9JhF4mP0T9SSKcnzM0EgABCooUGgAA…（长 base64）
+```
+
+### 26.3 与真机抓包对比
+
+| 项 | 抓包 | 模拟器 | 说明 |
+| --- | --- | --- | --- |
+| header 名与顺序 | `x-helios`/`x-medusa`/`x-argus`/`x-gorgon`/`x-khronos`/`x-ladon` | 同名（首字母大写） | 结构一致 |
+| `X-Khronos` | 时间戳 | `1700000000` | 我们用固定的 `time()` |
+| `X-Helios` | `A3jYeUqs…`（48 字符） | `NBIAAD9Z…`（48 字符） | 设备参数不同 → 值不同，长度/形态一致 |
+| `X-Medusa` | 长 base64，尾部 `//////8AAA==` | 同尾部 | 结构一致 |
+
+⇒ 这不是「碰巧跑通」：返回的是同一套签名器对**合成设备上下文**产出的真实签名。
+
+### 26.4 意义与边界
+
+- **已达成**：不接设备、不跑 App，宿主机上离线生成 `x-helios` / `x-medusa` 等全套 header；输入是（init config、ctx、URL、header 集）。
+- **还不是纯浏览器**：产物是原生执行，不是 JS/WASM。要实现「插件内直接签名」，仍要把算法搬成可在浏览器跑的代码。
+- 下一步（按价值排序）：
+  1. 固定设备参数（把 init config 的 deviceID/installID 等换成常量），确认同一输入两次输出一致，再改 URL 单字符做差分，确定签名的输入面；
+  2. 用 trace 记录签名期间实际执行的 `.text` 区间与调用序列，判断算法是否只是「若干哈希 + 拼接」，能否抽出可移植实现；
+  3. 如果 2 不成立，退而求其次：把该离线签名器作为生成侧工具（开发期/离线），插件侧仍走设备或换成只依赖 Web 接口的范围。
