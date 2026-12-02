@@ -66,3 +66,4 @@ context:
 - 2026-12-03 第一轮定位：签名停在 `[0x3d4910+0x20]`（基类 vptr 表 slot 4，文件里本就是空槽）。`0x284888` 证实该地址是 vptr（`str x8,[x19],#0x20`）；同族 `0x284c3c` 写 `0x3d4938`，其 slot 4 有值。换设备字段重跑无变化，排除「缺设备标识」。结论：要么构造了基类而非派生类，要么 VM 把常量当指针；两者都需要真机 trace 差分。建议 B 路线停在离线 init/ctx 成果，14.2 先走 A 路线。
 - 2026-12-03 独立评估（gemini-4-neon）推翻 §24 的 vtable 结论：0x284888 是 D1 析构不是构造；0x3d4910 只有 3 槽，+0x20 越界读到下一张表的 RTTI 槽。按评估实验换 ctx 后 `0x03000001` 完整返回 `String[]`（`["X-Neptune","269469664|…"]`，err=None）。⇒ 卡点不是缺注册表，是 ctx 类型错配；剩余项见 §25.4。
 - 2026-12-03 离线签名跑通：修 `va_list`、改用「`[ctx+0x18]` 的 vptr == 0x3d67a0」选 ctx（本次 `0x5000aa38`），用抓包真实 URL+header 调 `0x03000001`，返回完整 `X-Argus/X-Gorgon/X-Helios/X-Khronos/X-Ladon/X-Medusa`，err=None。与抓包结构一致、值随设备参数不同。详见 §26。
+- 2026-12-03 输入面差分：跨进程同输入完全可复现；同进程重复同一 URL 时 Helios/Khronos/Argus/Ladon 不变、Gorgon/Medusa 变；改 query 或 path 时 Helios 全串不变、Gorgon 变。⇒ Helios 是设备级常量，Gorgon 覆盖 URL 且逐次变化。纯浏览器只需搬「设备常量 + 按请求哈希」两类，详见 §27。

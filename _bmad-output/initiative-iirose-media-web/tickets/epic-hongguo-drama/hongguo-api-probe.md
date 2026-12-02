@@ -1091,3 +1091,29 @@ X-Medusa   BfFTZS26HK9JhF4mP0T9SSKcnzM0EgABCooUGgAA…（长 base64）
   1. 固定设备参数（把 init config 的 deviceID/installID 等换成常量），确认同一输入两次输出一致，再改 URL 单字符做差分，确定签名的输入面；
   2. 用 trace 记录签名期间实际执行的 `.text` 区间与调用序列，判断算法是否只是「若干哈希 + 拼接」，能否抽出可移植实现；
   3. 如果 2 不成立，退而求其次：把该离线签名器作为生成侧工具（开发期/离线），插件侧仍走设备或换成只依赖 Web 接口的范围。
+
+## 27. 输入面：Helios 与 URL 无关，Gorgon 绑定 URL 且逐次变化（2026-12-03）
+
+用 `sign_offline.py` 做差分，得到几条对「纯浏览器实现」很关键的结论。
+
+### 27.1 复现性
+
+- **跨进程**：两次独立启动、同一输入，`X-Helios` / `X-Gorgon` / `X-Medusa` 完全一致 ⇒ 默认执行是确定性的。
+- **同进程重复同一 URL**：`X-Helios` / `X-Khronos` / `X-Argus` / `X-Ladon` 不变，`X-Gorgon` / `X-Medusa` 变 ⇒ 这两项带调用计数器或随机状态。
+
+### 27.2 URL 敏感性（同进程，固定 ctx 与 header）
+
+| 改动 | `X-Helios`（48 字符全串） | `X-Gorgon` |
+| --- | --- | --- |
+| `query=x` → `query=y` | **不变** | 变 |
+| `/tab/v` → `/tab/w` | **不变** | 变 |
+
+⇒ `X-Helios` 是**设备/会话级常量**，不绑定 URL；`X-Gorgon` 覆盖完整 URL，并且每次调用都会变。`X-Khronos` 是我们固定的 `time()`（`1700000000`）；`X-Argus`/`X-Ladon` 对该 ctx 是常量（`APFTZQ==` / `52uSSg==`）。
+
+### 27.3 对纯浏览器方案的含义
+
+- 需要搬进浏览器的只有两类：
+  1. **设备常量**：`Helios` / `Medusa` / `Argus` / `Ladon` —— 依赖 ctx 里的设备字段，与 URL 无关或弱相关，可以先离线算一次当常量用；
+  2. **按请求计算的**：`Gorgon`（覆盖 URL + 计数/时间）与 `Khronos`（时间）。
+- `X-Gorgon` 的形态（`8404` + 20 字节十六进制）与公开的 X-Gorgon 家族一致；下一步应先判定它是否就是「时间 + URL 的 MD5 类哈希」，若是，JS 侧可以先实现 Gorgon，Helios/Medusa 用离线预计算常量，纯浏览器方案即具备可行性。
+- 该判定可以完全在宿主机做：固定 ctx 与时间，改 URL 的单个字符，观察 Gorgon 的哪些字节变化；再用候选哈希（MD5/SHA1 + 已知盐/参数顺序）去拟合。
