@@ -8,9 +8,9 @@ baseline_revision: 'd507408408d10156f7827dc33f8e322a4576e42f'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -104,6 +104,12 @@ context: []
   - 引号串改成 `[^"\\]` 后，以反斜杠结尾的引号值（如 `NAME="abc\"`）不再被当成闭合的引号串，退回不带引号的分支，标题会带上引号。旧代码靠回溯把它读成 `abc\`。按 RFC 6266 这是未闭合的 quoted-string；HLS 的引号串不转义，严格说 `abc\` 才对，但现实里极少见。
   - `parseM3U8Attributes` 的键名部分 `([A-Z0-9-]+)\s*=` 是平方级：`#EXT-X-MEDIA:` 后跟一长串不含 `=` 的大写字母，1 万字符约 80 ms、4 万字符约 1.3 s、16 万字符约 20 s。不在本计划的四个正则和超长候选之内，已记入 `deferred-work.md`。
   - 没有做真站验证（本计划的验证只要求测试与构建）。
+- **审查修复（第 1 轮 quick，见 Review Triage Log 的 R1、R2、R4–R7）**：
+  - `parseM3U8Attributes` 的键名限 64 个字符（`{1,64}`），上面「剩余风险」第 3 条已解决，`deferred-work.md` 里对应条目标了 `resolved:`。新增计时用例用 3 万个 `A`：修复前的正则约 0.7 s，修复后约 10 ms。实现者原先写的是 6 万，修复后要 22 ms，离 100 ms 的阈值只有 4 倍余量，所以改小。
+  - 四个回溯用例各加一档大规模（24/27、24/27、24/27、22/25），旧代码上大档约 1.4–2.5 s。「剩余风险」第 1 条已解决。
+  - `isMeaningfulAutoTitle` 改用 `sanitizeDisplayText`；容器端到端用例补上第 6 步（歌手带 RLO、共 150 字）和第 7 步（`esds` 码率 0xFFFFFFFF 显示 320）；配套矩阵第 88、110 行改成与代码一致，另记 200 字符跳过与清洗截断；改了三处过时注释。
+  - 「剩余风险」第 2 条（引号值以反斜杠结尾）维持原样，判定见 R9。
+  - 复验：四个测试文件 77 例全过；`npm test` 102 个文件 / 1746 例全过；`npm run build` 通过。在临时副本里逐个撤掉六处防线（四个正则、键名上限、自动来源清洗），每次恰好对应的 1 个用例失败，恢复后 39 例全过。
 
 ## Plan Change Log
 
@@ -112,6 +118,20 @@ context: []
 - 2026-12-02（口径）：「规整后超过 200 字符」与截断一样按码点计。码率上限按取整后的值比较，9999.5 取整成 10000 也回落 320，避免撞上 `Media.parseBitrate` 的特殊值。
 
 ## Review Triage Log
+
+第 1 轮（quick），共 8 条，另有 1 条是实现者自报的。判定：high 1、medium 3、low 3、false 1、maybe-false 0。
+
+| # | 发现 | 判定 | 去向 | 依据 |
+|---|------|------|------|------|
+| R1 | `parseM3U8Attributes` 键名 `([A-Z0-9-]+)\s*=` 平方级，在 200 字符跳过之前就对整行运行，特制 m3u8 仍能卡死页面 | high | patch | 本机实测当前正则：6 万个 `A` 2.8 s、2 万个 324 ms；改成 `{1,64}` 后 21 ms，正常属性行解析结果逐条相同。Intent 1 的目标就是「特制 m3u8 不卡死页面」，修法只改一个量词，不加公共接口 |
+| R2 | 四个回溯用例在旧代码上只慢 2–3 倍（180–336 ms，阈值 100 ms），机器快一些就测不出回退 | medium | patch | 实现者自己量的数字；Intent 的成功信号要求旧代码跑 1–4 秒。保留矩阵里的规模，再各加一个大 3 档的规模（旧代码约慢 8 倍） |
+| R3 | `getM3U8Duration` 直播分支累加 `m3u8Text`，里面含 Master 层文本 | low | reject | 属实，但只有 Master 带 `#EXTINF` 这种不合规列表才会碰到；要修得给探测结果加字段 |
+| R4 | 自动来源（M3U8、响应头、query、路径）的标题过滤看的是未清洗文本，`%E2%80%8Bindex` 能绕过占位名过滤，出口清洗后显示成 `index` | low | patch | 按 `isMeaningfulAutoTitle` 的流程逐步走过一遍，属实。改动前显示效果相同，所以不是新回归；修法只把一行的 `normalizeWhitespace` 换成本次新增的 `sanitizeDisplayText`，让自动来源和用户、容器两个来源一致 |
+| R5 | 歌手的清洗截断、码率上限改了卡片 `m` 与 `&1` 的内容，却没有端到端测试 | medium | patch | 属实，违反 AGENTS.md「用户可见文案必须端到端断言」。只补测试 |
+| R6 | 配套矩阵 `direct-link-metadata-matrix.md` 第 88 行（码率）和第 110 行（时长）与代码不一致；新加的上限都没记 | medium | patch | 两行确实与代码不符。不及时改，以后的复盘会把代码判成偏离规格（AGENTS.md 的 defer 条款就是为这种情况写的） |
+| R7 | `DirectMediaContainerTags` 的 `bitRate`、`duration` 注释（`directMediaMetadata.ts:36`、`:38`）和 `InputPlatformAnalysis.test.ts:250` 的注释与新规则不符 | low | patch | 属实，改注释即可 |
+| R8 | `parseMediaMetaData.test.ts` 新增的三处 `vi.stubGlobal` 没按 prettier 排版 | false | reject | 用项目里的 prettier 跑了一遍，这三处的输出与文件相同 |
+| R9（实现者自报） | 引号串以反斜杠结尾（`NAME="abc\"`）时改走不带引号的分支，标题会带上引号 | low | reject | 属实，但只有病态输入才会碰到：HLS 的 NAME 以反斜杠结尾，或 Content-Disposition 引号不闭合。修法要多加一个正则分支 |
 
 ## Design Notes
 

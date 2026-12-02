@@ -504,53 +504,72 @@ describe("directMediaMetadata", () => {
   });
 
   describe("正则回溯与超长候选（特制 m3u8 或响应头不得卡死 messages.html）", () => {
-    // 旧正则每多一对反斜杠（或多一段 `_b1`、` 5.1`）耗时约翻一倍，下面的规模在旧代码上要跑几百毫秒以上
+    // 旧正则每多一对反斜杠（或多一段 `_b1`、` 5.1`）耗时约翻一倍。每个用例跑两档规模：
+    // 小档在旧代码上约 0.2–0.3 秒，大档多 3 段、约 1.4–2.5 秒，机器快几倍也测得出回退
     const timed = <T>(run: () => T): { result: T; ms: number } => {
       const start = performance.now();
       const result = run();
       return { result, ms: performance.now() - start };
     };
 
-    it('#EXT-X-MEDIA 引号串：NAME=" 后跟 24 对 \\a 不闭合，100 ms 内按未闭合处理（退回不带引号的分支）', () => {
-      const unclosed = "\\a".repeat(24);
-      const { result, ms } = timed(() =>
-        extractTitleFromM3U8(
-          `#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME="${unclosed}`,
-        ),
-      );
-      expect(ms).toBeLessThan(100);
-      // 不带引号的分支原样取值：开头的引号还在，反斜杠不反转义
-      expect(result).toBe(`"${unclosed}`);
+    it('#EXT-X-MEDIA 引号串：NAME=" 后跟 24 / 27 对 \\a 不闭合，100 ms 内按未闭合处理（退回不带引号的分支）', () => {
+      for (const pairs of [24, 27]) {
+        const unclosed = "\\a".repeat(pairs);
+        const { result, ms } = timed(() =>
+          extractTitleFromM3U8(
+            `#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME="${unclosed}`,
+          ),
+        );
+        expect(ms, `${pairs} 对`).toBeLessThan(100);
+        // 不带引号的分支原样取值：开头的引号还在，反斜杠不反转义
+        expect(result).toBe(`"${unclosed}`);
+      }
     });
 
-    it('Content-Disposition 引号串：filename=" 后跟 24 对 \\a 不闭合，100 ms 内按未闭合处理（退回不带引号的分支）', () => {
-      const { result, ms } = timed(() =>
-        extractTitleFromContentDisposition(
-          `attachment; filename="${"\\a".repeat(24)}`,
-        ),
-      );
-      expect(ms).toBeLessThan(100);
-      // 不带引号的分支原样取值，再按路径分隔符取最后一段
-      expect(result).toBe("a");
+    it('Content-Disposition 引号串：filename=" 后跟 24 / 27 对 \\a 不闭合，100 ms 内按未闭合处理（退回不带引号的分支）', () => {
+      for (const pairs of [24, 27]) {
+        const { result, ms } = timed(() =>
+          extractTitleFromContentDisposition(
+            `attachment; filename="${"\\a".repeat(pairs)}`,
+          ),
+        );
+        expect(ms, `${pairs} 对`).toBeLessThan(100);
+        // 不带引号的分支原样取值，再按路径分隔符取最后一段
+        expect(result).toBe("a");
+      }
     });
 
-    it("占位名正则：#EXTINF 标题为 seg + 24 个 _b1 + ! 时 100 ms 内判定完", () => {
-      const title = `seg${"_b1".repeat(24)}!`;
-      const { result, ms } = timed(() =>
-        extractTitleFromM3U8(`#EXTM3U\n#EXTINF:6.0,${title}\nseg0.ts`),
-      );
-      expect(ms).toBeLessThan(100);
-      // 结尾的 ! 让它不是占位名，照常当标题
-      expect(result).toBe(title);
+    it("占位名正则：#EXTINF 标题为 seg + 24 / 27 个 _b1 + ! 时 100 ms 内判定完", () => {
+      for (const count of [24, 27]) {
+        const title = `seg${"_b1".repeat(count)}!`;
+        const { result, ms } = timed(() =>
+          extractTitleFromM3U8(`#EXTM3U\n#EXTINF:6.0,${title}\nseg0.ts`),
+        );
+        expect(ms, `${count} 个`).toBeLessThan(100);
+        // 结尾的 ! 让它不是占位名，照常当标题
+        expect(result).toBe(title);
+      }
     });
 
-    it("音轨后缀剥离：TYPE=AUDIO 的 NAME 为 x + 22 个 ' 5.1' + ' z' 时 100 ms 内判定完", () => {
-      const name = `x${" 5.1".repeat(22)} z`;
+    it("音轨后缀剥离：TYPE=AUDIO 的 NAME 为 x + 22 / 25 个 ' 5.1' + ' z' 时 100 ms 内判定完", () => {
+      for (const count of [22, 25]) {
+        const name = `x${" 5.1".repeat(count)} z`;
+        const { result, ms } = timed(() =>
+          extractTitleFromM3U8(
+            `#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME="${name}"`,
+          ),
+        );
+        expect(ms, `${count} 个`).toBeLessThan(100);
+        expect(result).toBe(name);
+      }
+    });
+
+    it("属性名正则：#EXT-X-MEDIA: 后跟 3 万个 A、没有 = 时 100 ms 内返回 undefined", () => {
       const { result, ms } = timed(() =>
-        extractTitleFromM3U8(`#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME="${name}"`),
+        extractTitleFromM3U8(`#EXTM3U\n#EXT-X-MEDIA:${"A".repeat(30000)}`),
       );
       expect(ms).toBeLessThan(100);
-      expect(result).toBe(name);
+      expect(result).toBeUndefined();
     });
 
     it('超长候选：100 行 4000 字符的 NAME="x((((…" 不当标题，100 ms 内返回 undefined', () => {
@@ -692,6 +711,16 @@ describe("directMediaMetadata", () => {
       });
       expect(fromHeader.titleSource).toBe("content-disposition");
       expect(fromHeader.title).toBe("晴天");
+    });
+
+    it("自动来源先去掉不可见字符再判占位名：路径末段 %E2%80%8Bindex.m3u8 不当标题，落到来源兜底", () => {
+      const res = resolveDirectMediaMetadata({
+        url: "https://cdn.example.com/video/%E2%80%8Bindex.m3u8",
+        type: "video",
+        format: "m3u8",
+      });
+      expect(res.title).toBe("example.com · 视频直链");
+      expect(res.titleSource).toBe("fallback");
     });
 
     it("超过 100 个字符（按码点计）保留前 99 个再加「…」：先清洗再计数，歌手同样处理", () => {

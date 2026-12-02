@@ -33,9 +33,9 @@ export interface DirectMediaContainerTags {
   title?: string;
   artist?: string;
   album?: string;
-  /** 音频/容器码率（kbps），仅正有限数值有效 */
+  /** 音频/容器码率（kbps）：取整后为正、有限且 ≤ 9999 才采用，否则用默认码率 */
   bitRate?: number;
-  /** 容器解析出的时长（秒），仅作 probeResult.duration <= 0 时的兜底 */
+  /** 容器解析出的时长（秒）：探测时长缺失或不可信时兜底，自身也须有限、> 0 且 ≤ 86400 */
   duration?: number;
   /** 音频采样率（Hz） */
   sampleRate?: number;
@@ -613,7 +613,8 @@ function isMeaningfulAutoTitle(
   value: string,
   options: { isDirectory?: boolean } = {},
 ): boolean {
-  const s = normalizeWhitespace(value);
+  // 与出口同一口径先去不可见字符：否则零宽空格能把 `index` 伪装成标题，出口清洗后又露出 `index`
+  const s = sanitizeDisplayText(value);
   if (!s) return false;
   if (!/[\p{L}\p{N}]/u.test(s)) return false;
   if (/^\d+$/.test(s)) return false;
@@ -735,8 +736,9 @@ function isGenericTrackOrLanguageName(
 
 function parseM3U8Attributes(attrList: string): Record<string, string> {
   const attrs: Record<string, string> = {};
+  // 属性名限 64 个字符：不限的话，一长串属性名字符（后面没有 `=`）每个起点都要扫到串尾，平方级
   // 引号串里的反斜杠只走 `\\.`：`[^"]` 也吃反斜杠的话，不闭合的 `\a\a…` 每对两种拆法，指数级回溯
-  const regex = /([A-Z0-9-]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^,\r\n]*))/g;
+  const regex = /([A-Z0-9-]{1,64})\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^,\r\n]*))/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(attrList)) !== null) {
     const key = match[1].toUpperCase();

@@ -247,7 +247,7 @@ describe("直链点播链路与交接边界", () => {
       duration: 215,
     });
 
-    // containerTags.duration 仅在 probeResult.duration <= 0 时兜底，不覆盖已有正时长
+    // containerTags.duration 只在探测时长缺失或不可信时兜底（自身也须有限、> 0 且 ≤ 86400），不覆盖可信的探测时长
     const withDurationFallback = InputPlatformAnalysis.buildDirectMediaData({
       extracted: {
         url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
@@ -760,7 +760,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     expect(originalMethod).not.toHaveBeenCalled();
   });
 
-  it("随机名 MP3 / M4A / FLAC / MP4 经 Analysis 完整输出容器标题、歌手、码率与时长兜底，用户标题仍最高优先级", async () => {
+  it("随机名 MP3 / M4A / FLAC / MP4 经 Analysis 完整输出容器标题、歌手、码率与时长兜底，用户标题仍最高优先级；超长带 RLO 的歌手清洗截断，超 9999 的容器码率回退 320", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     const enc = new TextEncoder();
@@ -975,6 +975,87 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     );
     expect(JSON.parse(sent[0]).m).toBe(
       `m__4=0>用户自定歌名>周杰伦>${AUDIO_COVER}>${AUDIO_COLOR}>192`,
+    );
+
+    // 6) ID3 TPE1 歌手带 RLO、共 150 个字：卡片 m 的歌手段与 &1 的 r 都去掉 RLO，截成 99 个字加「…」
+    const rlo = String.fromCharCode(0x202e);
+    const longArtist = `${rlo}${"周杰伦".repeat(50)}`;
+    const cutArtist = `${"周杰伦".repeat(33)}…`;
+    const tpe1Long = concat(
+      ascii("TPE1"),
+      u32be(1 + enc.encode(longArtist).byteLength),
+      new Uint8Array([0, 0, 3]),
+      enc.encode(longArtist),
+    );
+    const id3LongBody = concat(tit2, tpe1Long);
+    const mp3LongArtist = concat(
+      ascii("ID3"),
+      new Uint8Array([3, 0, 0]),
+      synchsafe(id3LongBody.byteLength),
+      id3LongBody,
+      mpegFrame,
+      mpegFrame,
+    );
+    fetchMock.mockResolvedValueOnce(make206(mp3LongArtist, 4_000_000));
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/0f1e2d3c4b5a6978.mp3",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      `m__4=0>夜曲>${cutArtist}>${AUDIO_COVER}>${AUDIO_COLOR}>192`,
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "夜曲",
+      r: cutArtist,
+      d: 215,
+    });
+    expect(sent.join("\n")).not.toContain(rlo);
+
+    // 7) M4A 的 esds 平均码率 0xFFFFFFFF bps（约 4294967 kbps）超过 9999：卡片码率段回退 320
+    const esdsHuge = isoBox(
+      "esds",
+      // FullBox 头；ES_DescrTag + ES_ID + flags；DecoderConfigDescrTag + objectType + streamType + bufferSizeDB
+      new Uint8Array([
+        0, 0, 0, 0, 0x03, 21, 0, 1, 0, 0x04, 13, 0x40, 0x15, 0, 0, 0,
+      ]),
+      u32be(0xffffffff), // maxBitrate
+      u32be(0xffffffff), // avgBitrate
+    );
+    const stsdHuge = isoBox(
+      "stsd",
+      u32be(0),
+      u32be(1),
+      isoBox("mp4a", new Uint8Array(28), esdsHuge),
+    );
+    const m4aHugeBitrate = concat(
+      isoBox("ftyp", ascii("M4A "), u32be(0)),
+      isoBox(
+        "moov",
+        isoBox(
+          "mvhd",
+          concat(
+            new Uint8Array(12),
+            u32be(1000),
+            u32be(223_000),
+            new Uint8Array(76),
+          ),
+        ),
+        isoBox(
+          "trak",
+          isoBox("mdia", isoBox("minf", isoBox("stbl", stsdHuge))),
+        ),
+        isoBox("udta", isoBox("meta", u32be(0), ilstM4a)),
+      ),
+    );
+    fetchMock.mockResolvedValueOnce(make206(m4aHugeBitrate, 5_000_000));
+    sent.length = 0;
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/1a2b3c4d5e6f7a8b.m4a",
+      vi.fn(),
+    );
+    expect(JSON.parse(sent[0]).m).toBe(
+      `m__4=0>稻香>周杰伦>${AUDIO_COVER}>${AUDIO_COLOR}>320`,
     );
   });
 
