@@ -789,9 +789,9 @@ k3.a(0x01000001, 0, 0, "3b346d", {42,116,84,80})  ->  "http"
 
 ### 21.4 初始化的新边界
 
-- **`0x05000001` 现在能跑完**（返回 0，不崩）。它调用 `FindClass`/`GetVersion`/`GetArrayLength`/`GetObjectRefType`/`NewGlobalRef`/`DeleteLocalRef`，外部走 `gettid`、`__system_property_find`、`__errno`。
-- 前提是先把库缓存的 `JNIEnv*` 塞进 `.bss`：`0x3e8368` 是 `R_AARCH64_RELATIVE → 0x460c40`，`0x460c40` 里存 `JNIEnv*`，真机上由 SDK 初始化写入。裸跑时它是 0，`ldr x8,[x0]` 会在 `0x29825c` 崩；写入 `ENV_STRUCT` 后即通过。
-- **`0x03000001`（GET 签名）**：`ctx=0` 时直接返回 0；给一个非 0 但无效的 ctx 会进入真正链路（176 次 JNI 调用、4 次 `NewStringUTF`），然后在 `0x1851d4` 的 `ldr x15,[x16,x17]` 读未映射崩掉——`x16 = [x4 + x26*8]` 是 **ctx 参数表**，`x16=0` 说明 ctx 结构体是空的。
+- **`0x05000001` 现在能跑完**（返回 0，不崩）。它调用 `GetArrayLength`/`FindClass`/`GetObjectRefType`/`NewGlobalRef`/`DeleteLocalRef`，外部走 `gettid`、`__system_property_find`、`__errno`。
+- 前提是先把库缓存的对象塞进 `.bss`：`0x3e8368` 是 `R_AARCH64_RELATIVE → 0x460c40`，该槽存的是 **`JavaVM*`**（不是 `JNIEnv*`，见 §22.1）。裸跑时它是 0，`0x29825c` 处会崩；写入假 JavaVM 后即通过。
+- **`0x03000001`（GET 签名）**：`ctx=0` 时直接返回 0；给一段已映射的空白 ctx 同样返回 0。§21 初版把 `0x1851d4` 说成「ctx 参数表」是错的——那是 VM 寄存器文件里的间接读（§22.3），崩溃点是 `[ctx+0x18]` 未映射。
 - `ctx` 就是 Java 侧 `h5.f462667a` 那个 `long`，由 native 在 SDK 初始化时回调 `h5.a(long)` 写入（`a3.b(long)`）。裸跑里这个回调对象没有注册，所以拿不到有效句柄。
 
 ### 21.5 修正后的代价判断
@@ -805,3 +805,59 @@ k3.a(0x01000001, 0, 0, "3b346d", {42,116,84,80})  ->  "http"
   3. **`svc #0` 语义**：现在 fail-closed，签名链路若真的 `open/read/ioctl`（读 `/proc`、`/system`）需要按 syscall 号补实现。
 
 真机侧的 A 路线（App 预言机）仍是唯一端到端可用的签名来源；B 路线从「以周计」变成「补 ctx + 回调 + 少量 syscall」，但依旧不是「再推一轮」的量级。
+
+## 22. JavaVM / GetEnv 与 ctx 的真实边界（2026-12-02 续）
+
+§21.4 里「`0x460c40` 存 `JNIEnv*`」「`0x1851d4` 是 ctx 参数表」两处都不准确，本节按实测更正。
+
+### 22.1 `.bss 0x460c40` 存的是 `JavaVM*`
+
+`0x3e8368` 是 `R_AARCH64_RELATIVE → 0x460c40`，`0x460c40` 里存一个指针。`0x2982f8` 的 helper 这样用它：
+
+```
+x9 = *(0x3e8368)        ; -> 0x460c40
+x0 = *(x9)              ; 缓存的 JavaVM*
+cbz x0, ret             ; 未初始化就直接返回
+x8 = *(x0)              ; 接口表
+x8 = *(x8 + 0x30)       ; slot 6
+blr x8                  ; (vm, &env, 0x00010006)
+x0 = *(sp)              ; GetEnv 写回的 JNIEnv*
+```
+
+`slot 6 + (vm, void** penv, jint version=0x10006)` 正是 **`JNIInvokeInterface::GetEnv`**（JavaVM 表：3 Destroy / 4 Attach / 5 Detach / 6 GetEnv / 7 AttachAsDaemon）。
+
+反证：把 `ENV_STRUCT`（JNIEnv）塞进 `0x460c40` 时，slot 6 落到 JNI 表的 `FindClass`，于是日志里出现「FindClass 收到一个栈指针 / 空串」——那其实是 GetEnv 被当成了 FindClass。换成假 JavaVM 并实现 GetEnv 后，每次 `a()` 入口稳定 3 次 `GetEnv`，JNI 序列恢复成正常形状。
+
+### 22.2 `JNI_OnLoad` 在假 VM 下必然 abort
+
+`0x2a5194` 在 4 次 `GetEnv` 之后走到 `0x3a51ac → abort()`（前面是 `android_set_abort_message` / `vasprintf` / `syslog` 这条日志路径，`0x3c0e60` 是它的 PLT 桩）。裸跑不需要它：库每次入口自己 `GetEnv`。`run_native.py` 默认跳过 `JNI_OnLoad`，跳过之后 `EXT.errors` 为空。
+
+### 22.3 §21.4 更正：`0x1851d4` 不是 ctx 参数表
+
+- `0x188fb8` 把 `x4` 设成 `sp+0x40`，它是 **VM 的寄存器文件**，不是任何结构体；
+- `0x1851d4` 的 `ldr x15,[x16,x17]` 中，`x16` 来自寄存器文件里的一个槽，槽里恰好是传进来的 `ctx`；
+- 用内存 hook 观察一段 4 KiB 全零 ctx：整个 GET 签名只访问 `[ctx+0x18]` 一次（读，来自 `0x1851d4`），其余读写为零。
+
+⇒ 之前的崩溃是「`ctx+0x18` 未映射」，不是「参数表为空」。ctx 是一个不透明的运行时对象，VM 按程序算出的即时索引去读它，不是设备参数数组。
+
+### 22.4 GET 签名对 ctx 的依赖（实测）
+
+| ctx | 行为 |
+| --- | --- |
+| `0` | 返回 0，0 次 JNI |
+| `0x51000000`（映射的空白页） | 返回 0，只读一次 `[ctx+0x18]` |
+| init 之后 `.bss` 引用的 6 个堆对象 | 5 个返回 0；`0x50000930` 走 19 次 JNI（`NewStringUTF` / `GetObjectClass` / `GetMethodID` / `CallObjectMethodV` / `GetArrayLength` / `GetByteArrayRegion`）后在 `0x18be80` 死掉 |
+
+`0x18be80` 的序列是 `ldp x1, x8, [x0]; mov x0, x8; br x1`——一次虚派发，`[x0]` 为 0。`ctx=0x50000930` 时 `[ctx+0x18] = 0x50001b30`，而 `[0x50001b30] = 0x3c4f28`（`.rodata` 数据，不是代码），派发器始终是空的。
+
+⇒ ctx 是 SDK 初始化期构造的**运行时对象**（内含 Java 对象包装 `{fn, arg}`），不是设备参数表；我们只给了 class/method 句柄，没有给这种包装对象的派发器。
+
+### 22.5 顺带修掉的 shim 缺陷
+
+`call_native_a` 每调用一次就往 uc 上挂一个 `UC_HOOK_CODE` 且从不摘除，导致第 N 次调用时每个 JNI 桩被派发 N 次（init 的 JNI 计数翻倍、`0x06000001` 出现十万级 `GetObjectArrayElement`）。已改成 `hook_add` / `finally: hook_del`。空 `String[]` 传给 `0x06000001` 仍会大量轮询数组元素（数组越界语义没实现），暂不追。
+
+### 22.6 下一步（依赖顺序）
+
+1. **Java 对象包装派发**：`GetObjectClass` / `GetMethodID` 返回的句柄，其首字段应指向一个可调用的桩（或识别 `0x18be80` 的 `{fn, arg}` 约定），否则拿到 ctx 也走不过去；
+2. **拿真 ctx**：真机 frida 在 `h5.a(long)` 回调现场取句柄，dump 它指向的对象图（init 的 6 个堆对象就是线索）；
+3. `svc #0` 语义仍 fail-closed，签名路径目前还没走到它，暂不阻塞。
