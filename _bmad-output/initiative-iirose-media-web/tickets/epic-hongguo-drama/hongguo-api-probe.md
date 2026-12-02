@@ -861,3 +861,77 @@ x0 = *(sp)              ; GetEnv 写回的 JNIEnv*
 1. **Java 对象包装派发**：`GetObjectClass` / `GetMethodID` 返回的句柄，其首字段应指向一个可调用的桩（或识别 `0x18be80` 的 `{fn, arg}` 约定），否则拿到 ctx 也走不过去；
 2. **拿真 ctx**：真机 frida 在 `h5.a(long)` 回调现场取句柄，dump 它指向的对象图（init 的 6 个堆对象就是线索）；
 3. `svc #0` 语义仍 fail-closed，签名路径目前还没走到它，暂不阻塞。
+
+## 23. SDK 初始化跑通：拿到真 ctx，签名链路已进到原生内部（2026-12-02 深夜）
+
+§22 的「签名需要运行时 ctx、裸跑拿不到」已被推进一步：按 `i3.java` 的真实初始化序列重放，`0x04000001` 返回 true、`0x04000002` 返回原生堆上的 ctx，`0x03000001` 能带着它跑完 20 次 JNI 并产出签名物料。
+
+### 23.1 真实初始化序列（来自 `i3.java`，jadx 单类反编译）
+
+| 步骤 | Java 侧 | native 调用 | 作用 |
+| --- | --- | --- | --- |
+| 1 | `i3.b(context, "metasec_ml")` | `k3.a(0x01000003, 0, 0, null, Context)` | 把 applicationContext 交给 native（`GetObjectRefType`/`NewGlobalRef`/`DeleteLocalRef` 缓存） |
+| 2 | `i3.c()` | `k3.a(0x04000001, 0, 0, configJson, null)` | 初始化，返回 Java `Boolean` |
+| 3 | `i3.a(appID)` | `k3.a(0x04000002, 0, 0, null, null)` | 返回 Java `Long`，即后面签名用的 ctx 句柄 |
+
+`configJson` 是 `u2.toNativeValue()` 的 `JSONArray`，顺序固定：
+
+```
+[appID, subAppID, sdkID, license, sdkVersion, channel, deviceID, bdDeviceID,
+ installID, sessionID, clientType, ovRegionType, collectMode, fetchedDid, origin,
+ [customInfo k,v...], [advanceInfo k,v...]]
+```
+
+红果的取值（静态可得）：`appID="8662"`、`license="10CS/42gNk…LK7ezON"`（`e3.java`）、`sdkVersion="v04.10.03.04-bugfix"`、`clientType=0`、`collectMode=99999`、`ovRegionType=-1`。
+
+> §22 之前用空数组调 `0x05000001`，方向是错的：真正的初始化是 `0x04000001`，`0x05000001` 只是配置命令。
+
+### 23.2 两个把初始化卡死的 shim 缺陷
+
+1. **`cstr` 截断在 256 字节**：`JniShim.cstr` 是单次 `mem_read(p,256)`，而 configJson 约 390 字节。native 通过 `getBytes` 拿到的是 256 字节的截断 JSON，解析必失败。改成按 256 字节分块读到 NUL。
+2. **`NewGlobalRef` 未实现**：native 缓存 `java.lang.Boolean` / `java.lang.Long` 的 class 时走 `GetObjectRefType → NewGlobalRef → DeleteLocalRef`，`NewGlobalRef` 返回 0 导致 class 缓存为 null，于是 `GetStaticMethodID("valueOf")` 被跳过、返回 null。补成「返回入参对象」，并补 `GetObjectRefType=1`、`IsSameObject`、`DeleteGlobalRef`。
+
+另外补了 `GetStaticMethodID`(113)、`CallStaticObjectMethodV/A`(115/116) 与 AAPCS64 `va_list` 解码（`__gr_top + __gr_offs` 取第一个可变参数），`Long.valueOf` / `Boolean.valueOf` 才能取到真实数值。
+
+### 23.3 实跑结果
+
+```
+cd /root/hg-data/emu
+/root/venv-rev/bin/python sign_probe.py
+```
+
+| 阶段 | 结果 |
+| --- | --- |
+| `0x01000003` + Context | 返回 0，缓存 Context |
+| `0x04000001` + configJson | 3.0s，51 次 JNI、885 次 malloc、3 次 `pthread_create`，返回 **Boolean=true** |
+| `0x04000002` | 返回 **Long=0x50007a50**（原生堆对象，即 ctx） |
+| `0x03000001` + ctx + URL | 20 次 JNI，产出 `d8b674543fc0b023b69f6a3f5a0f287d458ea204`（40 位十六进制，设备标识）与 `-269476040-167774bf518c11948aa0784351ccf5a9` 这类签名物料 |
+
+### 23.4 当前唯一剩下的洞
+
+签名在 `0x18bf78` 处调用栈上的闭包失败：
+
+```
+0x18bf78: ldp x9, x1, [x0, #0x10]
+0x18bf7c: ldp x10, x8, [x0]
+0x18bf80: ldr x2, [x0, #0x20]
+0x18bf84: ldr w3, [x0, #0x28]
+0x18bf88: mov x0, x9
+0x18bf8c: blr x10          ; x10 = [closure] = 0
+```
+
+闭包由 `0x186550` 从 VM 寄存器槽按 {fn, userdata, arg0..arg3} 逐字段写出，本次是
+
+```
+{ fn=0, userdata=0x100ff620, arg0=0x50007ae0, arg1=0x100fe980, arg2=0x100fe970, arg3=0x138 }
+```
+
+`arg0` 指向一个原生对象，其字段是 `0x3d4910 / 0x17a970 / 0x17a99c / 0x17a9a0 …`。⇒ 这个闭包既不是 JNI 方法句柄，也不是 §22 里那个 `{0,0x18}` 包装；它是初始化期应当由 Java 侧注册进来、或由 `JNI_OnLoad` 填入的函数指针。`JNI_OnLoad` 在假 VM 下会走 libc++abi terminate（`0x3a51ac`），拿不到它填的表。
+
+硬补一个 `ret` 桩能越过这一处，但紧接着会在 `0x272ec0` 读到垃圾（`0x10102464c457f`，ELF 头形状）——说明返回值语义不对，不能靠打补丁糊过去。
+
+### 23.5 下一步
+
+1. 用写断点定位「谁把 0 写进那个 VM 槽」：`0x186550` 的源槽在 `x4 + x0*8`，顺着槽的最后一次写找到加载自哪个全局（很可能是一张 24～48 项的注册表）。
+2. 若该表由 `JNI_OnLoad` 填：需要让 `JNI_OnLoad` 不在假 VM 下 terminate —— 目标是把「libc++abi: %s」的异常点找出来（`__cxa_throw` 是静态链进库里的，可在 throw 落地处下断）。
+3. 备选：真机 frida 在 `h5.a(long)` 回调现场取 ctx 并 dump 对象图，与本模拟器里 `0x50007a50` 逐字段比对，缺什么补什么。
