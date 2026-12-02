@@ -3,6 +3,27 @@ import type { DirectMediaFormat } from "./UrlExtractor";
 export const DEFAULT_AUDIO_BITRATE = 320;
 export const DEFAULT_VIDEO_BITRATE = 1080;
 
+/**
+ * 容器码率上限（kbps）：网上能见到的 PCM 最高约 9216 kbps（24 位、192 kHz、立体声）。
+ * 10000 / 20000 / 30000 是 `Media.parseBitrate` 特殊映射的值，容器码率不能撞上，所以按取整后的值比较。
+ */
+const MAX_CONTAINER_BITRATE = 9999;
+
+/** M3U8 标题候选（`NAME` / `#EXTINF`）规整后超过这个字符数就不当标题，也不再去跑后面的正则 */
+const M3U8_TITLE_CANDIDATE_MAX_CHARS = 200;
+
+/** 卡片 `m` 与 `&1` 的标题、歌手上限：超出时保留前 99 个字符再加「…」 */
+const DISPLAY_TEXT_MAX_CHARS = 100;
+
+/**
+ * 标题、歌手里不该出现的不可见字符：C0/C1 控制符与 DEL、零宽空格（U+200B）、U+2060–2064、
+ * 双向控制符（U+061C、U+200E/F、U+202A–202E、U+2066–2069）、BOM。
+ * 制表、换行这类空白控制符（U+0009–000D）不在其中，交给 `normalizeWhitespace` 折成空格；
+ * ZWJ（U+200D）与 ZWNJ（U+200C）也不在其中，表情序列和连写要用。
+ */
+const INVISIBLE_DISPLAY_CHARS_REGEX =
+  /[\x00-\x08\x0e-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
 export interface DirectMediaEmbeddedCover {
   data: Uint8Array;
   mimeType: string;
@@ -117,8 +138,9 @@ const GENERIC_PLACEHOLDER_NAMES = new Set([
   "undefined",
 ]);
 
+// 每段后缀只能有一种匹配方式：`b1280000`、`w123456` 归 `[a-z]\d+`，再单列 `b\d+|w\d+` 会让回溯翻倍
 const PLACEHOLDER_PREFIX_REGEX =
-  /^(?:index|playlist|master|manifest|chunklist|prog_index|stream|seg|segment|chunk|frag|part|ts|seq)(?:(?:\d{3,4}[pi](?:\d{2})?|\d+)(?:[-_.](?:\d{3,4}[pi](?:\d{2})?|\d+|b\d+|w\d+|[a-z]\d+))*|(?:[-_.](?:\d{3,4}[pi](?:\d{2})?|\d+|b\d+|w\d+|[a-z]\d+))+)$/i;
+  /^(?:index|playlist|master|manifest|chunklist|prog_index|stream|seg|segment|chunk|frag|part|ts|seq)(?:(?:\d{3,4}[pi](?:\d{2})?|\d+)(?:[-_.](?:\d{3,4}[pi](?:\d{2})?|\d+|[a-z]\d+))*|(?:[-_.](?:\d{3,4}[pi](?:\d{2})?|\d+|[a-z]\d+))+)$/i;
 
 const TECH_DIRECTORY_SEGMENTS = new Set([
   "hls",
@@ -462,6 +484,30 @@ function normalizeWhitespace(value: string | undefined): string {
     .trim();
 }
 
+/** 先去掉不可见字符，再规整空白；结果为空即视为缺失 */
+function sanitizeDisplayText(value: string | undefined): string {
+  if (!value) return "";
+  return normalizeWhitespace(value.replace(INVISIBLE_DISPLAY_CHARS_REGEX, ""));
+}
+
+/** 字符数按码点计（`Array.from`），与截断同一口径；码元数没超过上限时码点数也不会超过 */
+function exceedsCharLimit(value: string, limit: number): boolean {
+  return value.length > limit && Array.from(value).length > limit;
+}
+
+/** 按码点截断，不劈开代理对：超过上限时保留前 limit - 1 个字符再加「…」 */
+function truncateChars(value: string, limit: number): string {
+  if (!exceedsCharLimit(value, limit)) return value;
+  return `${Array.from(value)
+    .slice(0, limit - 1)
+    .join("")}…`;
+}
+
+/** 出口统一处理：卡片 `m` 与 `&1` 原样展示标题和歌手 */
+function toDisplayText(value: string): string {
+  return truncateChars(sanitizeDisplayText(value), DISPLAY_TEXT_MAX_CHARS);
+}
+
 export function safeDecodeURIComponent(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -640,12 +686,14 @@ function isGenericTrackOrLanguageName(
   }
 
   // 剥离尾部括号说明与音轨编号/声道/编解码后缀后再判定（如 "English (US)", "Audio 1", "音轨 2"）
+  // 括号剥离与 `\d+$` 是平方级：调用方已跳过超长候选（M3U8_TITLE_CANDIDATE_MAX_CHARS）
   let stripped = normalized
     .replace(/\s*[\(\[（【][^)\]）】]*[\)\]）】]\s*/g, " ")
     .trim();
+  // 声道 5.1 / 2.0 归 `\d+(?:\.\d+)?`，再单列会让每段多一种匹配方式、回溯翻倍
   stripped = stripped
     .replace(
-      /(?:[\s_-]+(?:ch\d*|aac|ac3|eac3|stereo|mono|5\.1|2\.0|sdh|cc\d*|forced|simplified|traditional|us|uk|gb|cn|tw|hk|hans|hant|\d+(?:\.\d+)?))+$/i,
+      /(?:[\s_-]+(?:ch\d*|aac|ac3|eac3|stereo|mono|sdh|cc\d*|forced|simplified|traditional|us|uk|gb|cn|tw|hk|hans|hant|\d+(?:\.\d+)?))+$/i,
       "",
     )
     .replace(/\d+$/, "")
@@ -687,7 +735,8 @@ function isGenericTrackOrLanguageName(
 
 function parseM3U8Attributes(attrList: string): Record<string, string> {
   const attrs: Record<string, string> = {};
-  const regex = /([A-Z0-9-]+)\s*=\s*(?:"((?:\\.|[^"])*)"|([^,\r\n]*))/g;
+  // 引号串里的反斜杠只走 `\\.`：`[^"]` 也吃反斜杠的话，不闭合的 `\a\a…` 每对两种拆法，指数级回溯
+  const regex = /([A-Z0-9-]+)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^,\r\n]*))/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(attrList)) !== null) {
     const key = match[1].toUpperCase();
@@ -759,6 +808,7 @@ export function extractTitleFromM3U8(
 
       const candidate = normalizeWhitespace(attrs.NAME);
       if (!candidate) continue;
+      if (exceedsCharLimit(candidate, M3U8_TITLE_CANDIDATE_MAX_CHARS)) continue;
       if (isGenericTrackOrLanguageName(candidate, attrs.LANGUAGE)) continue;
       if (!isMeaningfulAutoTitle(candidate)) continue;
 
@@ -774,6 +824,7 @@ export function extractTitleFromM3U8(
     if (!extInfTitle && line.startsWith("#EXTINF:")) {
       const candidate = extractExtInfTitle(line);
       if (!candidate) continue;
+      if (exceedsCharLimit(candidate, M3U8_TITLE_CANDIDATE_MAX_CHARS)) continue;
       if (isSegmentPathLike(candidate)) continue;
       if (!isMeaningfulAutoTitle(candidate)) continue;
       extInfTitle = candidate;
@@ -825,8 +876,9 @@ export function extractTitleFromContentDisposition(
   let filenameStar: string | undefined;
   let filenamePlain: string | undefined;
 
+  // 引号串里的反斜杠只走 `\\.`，理由同 parseM3U8Attributes
   const paramRegex =
-    /;\s*([a-zA-Z0-9_-]+\*?)\s*=\s*(?:"((?:\\.|[^"])*)"|([^;]*))/g;
+    /;\s*([a-zA-Z0-9_-]+\*?)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]*))/g;
   let match: RegExpExecArray | null;
   while ((match = paramRegex.exec(paramsPart)) !== null) {
     const key = match[1].toLowerCase();
@@ -994,7 +1046,7 @@ function resolveBitRate(
     rawBitRate > 0
   ) {
     const rounded = Math.round(rawBitRate);
-    if (rounded > 0) return rounded;
+    if (rounded > 0 && rounded <= MAX_CONTAINER_BITRATE) return rounded;
   }
   return DEFAULT_AUDIO_BITRATE;
 }
@@ -1009,8 +1061,9 @@ export function resolveDirectMediaMetadata(
   let title: string;
   let titleSource: DirectMediaTitleSource;
 
-  const userTitle = normalizeWhitespace(input.titleHint);
-  const containerTitle = normalizeWhitespace(input.containerTags?.title);
+  // 在来源层清洗：去掉不可见字符后为空的用户标题、容器标题、容器歌手按缺失处理，落到下一个来源
+  const userTitle = sanitizeDisplayText(input.titleHint);
+  const containerTitle = sanitizeDisplayText(input.containerTags?.title);
 
   if (userTitle) {
     title = userTitle;
@@ -1049,7 +1102,7 @@ export function resolveDirectMediaMetadata(
     }
   }
 
-  const containerArtist = normalizeWhitespace(input.containerTags?.artist);
+  const containerArtist = sanitizeDisplayText(input.containerTags?.artist);
   let singer: string;
   if (isLive) {
     singer = host ? `直播 · ${host}` : "直播流";
@@ -1061,9 +1114,10 @@ export function resolveDirectMediaMetadata(
 
   const bitRate = resolveBitRate(input.type, input.containerTags);
 
+  // 出口再清洗一次并截断：M3U8、响应头、query、路径来的标题也不得带控制符或刷屏
   return {
-    title,
-    singer,
+    title: toDisplayText(title),
+    singer: toDisplayText(singer),
     bitRate,
     host,
     formatLabel,

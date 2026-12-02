@@ -483,5 +483,254 @@ describe("directMediaMetadata", () => {
       expect(invalidUrlVod.singer).toBe("视频直链");
       expect(invalidUrlVod.bitRate).toBe(1080);
     });
+
+    it("容器码率超过 9999 kbps 回落默认 320，取整后撞上 Media.parseBitrate 的 10000 也算超", () => {
+      const bitRateOf = (bitRate: number) =>
+        resolveDirectMediaMetadata({
+          url: "https://cdn.example.com/song.flac",
+          type: "music",
+          format: "flac",
+          containerTags: { bitRate },
+        }).bitRate;
+
+      // 24 位、192 kHz、立体声 PCM 约 9216 kbps，仍是真实码率
+      expect(bitRateOf(9216)).toBe(9216);
+      expect(bitRateOf(9999)).toBe(9999);
+      expect(bitRateOf(9999.4)).toBe(9999);
+      for (const bad of [9999.5, 10000, 20000, 30000, 1e9]) {
+        expect(bitRateOf(bad)).toBe(DEFAULT_AUDIO_BITRATE);
+      }
+    });
+  });
+
+  describe("正则回溯与超长候选（特制 m3u8 或响应头不得卡死 messages.html）", () => {
+    // 旧正则每多一对反斜杠（或多一段 `_b1`、` 5.1`）耗时约翻一倍，下面的规模在旧代码上要跑几百毫秒以上
+    const timed = <T>(run: () => T): { result: T; ms: number } => {
+      const start = performance.now();
+      const result = run();
+      return { result, ms: performance.now() - start };
+    };
+
+    it('#EXT-X-MEDIA 引号串：NAME=" 后跟 24 对 \\a 不闭合，100 ms 内按未闭合处理（退回不带引号的分支）', () => {
+      const unclosed = "\\a".repeat(24);
+      const { result, ms } = timed(() =>
+        extractTitleFromM3U8(
+          `#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME="${unclosed}`,
+        ),
+      );
+      expect(ms).toBeLessThan(100);
+      // 不带引号的分支原样取值：开头的引号还在，反斜杠不反转义
+      expect(result).toBe(`"${unclosed}`);
+    });
+
+    it('Content-Disposition 引号串：filename=" 后跟 24 对 \\a 不闭合，100 ms 内按未闭合处理（退回不带引号的分支）', () => {
+      const { result, ms } = timed(() =>
+        extractTitleFromContentDisposition(
+          `attachment; filename="${"\\a".repeat(24)}`,
+        ),
+      );
+      expect(ms).toBeLessThan(100);
+      // 不带引号的分支原样取值，再按路径分隔符取最后一段
+      expect(result).toBe("a");
+    });
+
+    it("占位名正则：#EXTINF 标题为 seg + 24 个 _b1 + ! 时 100 ms 内判定完", () => {
+      const title = `seg${"_b1".repeat(24)}!`;
+      const { result, ms } = timed(() =>
+        extractTitleFromM3U8(`#EXTM3U\n#EXTINF:6.0,${title}\nseg0.ts`),
+      );
+      expect(ms).toBeLessThan(100);
+      // 结尾的 ! 让它不是占位名，照常当标题
+      expect(result).toBe(title);
+    });
+
+    it("音轨后缀剥离：TYPE=AUDIO 的 NAME 为 x + 22 个 ' 5.1' + ' z' 时 100 ms 内判定完", () => {
+      const name = `x${" 5.1".repeat(22)} z`;
+      const { result, ms } = timed(() =>
+        extractTitleFromM3U8(`#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME="${name}"`),
+      );
+      expect(ms).toBeLessThan(100);
+      expect(result).toBe(name);
+    });
+
+    it('超长候选：100 行 4000 字符的 NAME="x((((…" 不当标题，100 ms 内返回 undefined', () => {
+      const line = `#EXT-X-MEDIA:TYPE=AUDIO,NAME="x${"(".repeat(3999)}"`;
+      const text = ["#EXTM3U", ...Array.from({ length: 100 }, () => line)].join(
+        "\n",
+      );
+      const { result, ms } = timed(() => extractTitleFromM3U8(text));
+      expect(ms).toBeLessThan(100);
+      expect(result).toBeUndefined();
+    });
+
+    it("超长候选以规整后的码点数计：NAME 与 #EXTINF 都是 200 个字符可当标题、201 个跳过", () => {
+      const media = (name: string) =>
+        `#EXTM3U\n#EXT-X-MEDIA:TYPE=VIDEO,NAME="${name}",DEFAULT=YES`;
+      const extinf = (title: string) =>
+        `#EXTM3U\n#EXTINF:6.0,${title}\nseg0.ts`;
+      const atLimit = "长".repeat(200);
+      const overLimit = "长".repeat(201);
+      // 表情占两个码元：100 组「曲🎵」是 200 个字符（400 个码元），不算超长
+      const astral = "曲🎵".repeat(100);
+      // 规整前 302 个字符，折叠空白后只剩 3 个
+      const spaced = `甲${" ".repeat(300)}乙`;
+
+      for (const wrap of [media, extinf]) {
+        expect(extractTitleFromM3U8(wrap(atLimit))).toBe(atLimit);
+        expect(extractTitleFromM3U8(wrap(overLimit))).toBeUndefined();
+        expect(extractTitleFromM3U8(wrap(astral))).toBe(astral);
+        expect(extractTitleFromM3U8(wrap(spaced))).toBe("甲 乙");
+      }
+    });
+  });
+
+  describe("标题与歌手清洗、截断（卡片 m 与 &1 原样展示第三方文本）", () => {
+    const audio = {
+      url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
+      type: "music" as const,
+      format: "mp3" as const,
+    };
+    const codePoints = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const hex = (cp: number) => `U+${cp.toString(16).toUpperCase()}`;
+
+    it("去掉 C0/C1 控制符、零宽空格、U+2060–2064、双向控制符（含 RLO）与 BOM", () => {
+      const stripped = [
+        ...codePoints(0x00, 0x08),
+        ...codePoints(0x0e, 0x1f),
+        ...codePoints(0x7f, 0x9f),
+        0x200b,
+        ...codePoints(0x2060, 0x2064),
+        0x061c,
+        0x200e,
+        0x200f,
+        ...codePoints(0x202a, 0x202e),
+        ...codePoints(0x2066, 0x2069),
+        0xfeff,
+      ];
+      for (const cp of stripped) {
+        const ch = String.fromCodePoint(cp);
+        const res = resolveDirectMediaMetadata({
+          ...audio,
+          titleHint: `晴${ch}天`,
+          containerTags: { artist: `周${ch}杰伦` },
+        });
+        expect(res.title, hex(cp)).toBe("晴天");
+        expect(res.singer, hex(cp)).toBe("周杰伦");
+      }
+
+      // RLO 把后面的字倒过来显示：去掉后按原顺序展示
+      const rlo = resolveDirectMediaMetadata({
+        ...audio,
+        containerTags: { title: "\u202E3pm.夜曲", artist: "周\u202E杰伦" },
+      });
+      expect(rlo.title).toBe("3pm.夜曲");
+      expect(rlo.singer).toBe("周杰伦");
+    });
+
+    it("制表符、换行仍折成一个空格（与改动前一致），不当控制符删掉", () => {
+      const res = resolveDirectMediaMetadata({
+        ...audio,
+        titleHint: "晴天\t\n 周杰伦",
+        containerTags: { artist: "周杰伦\r\n\u000b\u000c方文山" },
+      });
+      expect(res.title).toBe("晴天 周杰伦");
+      expect(res.singer).toBe("周杰伦 方文山");
+    });
+
+    it("保留 ZWJ 与 ZWNJ：表情序列与连写原样展示", () => {
+      const family = "👨\u200D👩\u200D👧";
+      const zwnj = "می\u200Cخواهم";
+      const res = resolveDirectMediaMetadata({
+        ...audio,
+        titleHint: `${family} 一家`,
+        containerTags: { artist: zwnj },
+      });
+      expect(res.title).toBe(`${family} 一家`);
+      expect(res.singer).toBe(zwnj);
+    });
+
+    it("去掉控制符后为空的用户标题、容器标题、容器歌手视为缺失，改用下一个来源", () => {
+      const zeroWidthOnly = "\u200B\u2060\uFEFF";
+      const toM3U8 = resolveDirectMediaMetadata({
+        url: "https://cdn.example.com/spirited-away/index.m3u8",
+        type: "video",
+        format: "m3u8",
+        titleHint: "\u202E\u200E\u0000",
+        m3u8Text:
+          '#EXTM3U\n#EXT-X-MEDIA:TYPE=VIDEO,NAME="M3U8Title",DEFAULT=YES\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST',
+        containerTags: { title: zeroWidthOnly, artist: zeroWidthOnly },
+      });
+      expect(toM3U8.title).toBe("M3U8Title");
+      expect(toM3U8.titleSource).toBe("m3u8");
+      expect(toM3U8.singer).toBe("example.com · HLS");
+
+      const toContainer = resolveDirectMediaMetadata({
+        ...audio,
+        titleHint: "\u2066\u2069",
+        containerTags: { title: "夜曲" },
+      });
+      expect(toContainer.title).toBe("夜曲");
+      expect(toContainer.titleSource).toBe("container");
+    });
+
+    it("M3U8、响应头等后续来源的标题在返回前同样去掉控制符", () => {
+      const fromM3U8 = resolveDirectMediaMetadata({
+        url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.m3u8",
+        type: "video",
+        format: "m3u8",
+        m3u8Text:
+          "#EXTM3U\n#EXTINF:6.0,千与\u202E千寻\nseg0.ts\n#EXT-X-ENDLIST",
+      });
+      expect(fromM3U8.titleSource).toBe("m3u8");
+      expect(fromM3U8.title).toBe("千与千寻");
+
+      const fromHeader = resolveDirectMediaMetadata({
+        ...audio,
+        contentDisposition:
+          "attachment; filename*=UTF-8''%E2%80%AE%E6%99%B4%E5%A4%A9.mp3",
+      });
+      expect(fromHeader.titleSource).toBe("content-disposition");
+      expect(fromHeader.title).toBe("晴天");
+    });
+
+    it("超过 100 个字符（按码点计）保留前 99 个再加「…」：先清洗再计数，歌手同样处理", () => {
+      const visible = Array.from(
+        { length: 150 },
+        (_, i) => "甲乙丙丁戊己庚辛壬癸"[i % 10],
+      ).join("");
+      const truncated = `${visible.slice(0, 99)}…`;
+      const withRlo = `${visible.slice(0, 10)}\u202E${visible.slice(10)}`;
+
+      const long = resolveDirectMediaMetadata({
+        ...audio,
+        titleHint: withRlo,
+        containerTags: { artist: withRlo },
+      });
+      expect(long.title).toBe(truncated);
+      expect(Array.from(long.title)).toHaveLength(100);
+      expect(long.singer).toBe(truncated);
+
+      // 正好 100 个不截；带零宽字符时按清洗后的字符数算
+      const hundred = visible.slice(0, 100);
+      const exact = resolveDirectMediaMetadata({
+        ...audio,
+        titleHint: `${hundred}\u200B\u200B`,
+        containerTags: { artist: hundred },
+      });
+      expect(exact.title).toBe(hundred);
+      expect(exact.singer).toBe(hundred);
+      expect(
+        resolveDirectMediaMetadata({ ...audio, titleHint: `${hundred}末` })
+          .title,
+      ).toBe(`${visible.slice(0, 99)}…`);
+
+      // 按码点截：表情不被劈成半个代理对
+      const emoji = resolveDirectMediaMetadata({
+        ...audio,
+        titleHint: "🎵".repeat(150),
+      });
+      expect(emoji.title).toBe(`${"🎵".repeat(99)}…`);
+    });
   });
 });

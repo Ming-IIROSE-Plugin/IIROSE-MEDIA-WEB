@@ -1,6 +1,11 @@
 import { SendFetch } from "../Api";
 
 export const LIVE_STREAM_DEFAULT_DURATION = 21600;
+/**
+ * 直链点播可信时长上限（24 小时）：探测或容器给出的时长不是有限数、≤ 0 或超过它，按「未知」处理发 `d: 0`。
+ * 直播走自己的 6 小时（LIVE_STREAM_DEFAULT_DURATION），不受影响。
+ */
+export const MAX_DIRECT_MEDIA_DURATION = 86400;
 export const DEFAULT_MEDIA_PROBE_TIMEOUT_MS = 8000;
 export const MAX_M3U8_REDIRECT_DEPTH = 3;
 const M3U8_PROXY_MAX_BYTES = 1024 * 1024;
@@ -263,12 +268,16 @@ export class ParseMediaMetaData {
   }
 
   /**
-   * 兼容旧签名：获取 m3u8 总时长（秒；直播返回 21600，失败返回 0）
+   * 兼容旧签名（影视平台逐集取时长）：累加 `#EXTINF` 取整（秒），读取失败返回 0。
+   * 缺 `#EXT-X-ENDLIST` 的列表也照样累加、合计为 0 时返回 0：直播判定（21600）只留给直链 `@` 点播，
+   * 漏写 ENDLIST 的剧集不能按 6 小时点播。
    */
   public static async getM3U8Duration(url: string): Promise<number> {
     try {
       const result = await this.probeM3U8(url);
-      return result.duration;
+      if (!result.isLive) return result.duration;
+      const total = sumExtInfDuration(result.m3u8Text ?? "");
+      return total > 0 ? Math.max(1, Math.round(total)) : 0;
     } catch (e) {
       console.error("解析m3u8时长失败", e);
       return 0;

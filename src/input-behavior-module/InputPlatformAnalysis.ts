@@ -10,6 +10,7 @@ import {
   type DirectMediaContainerTags,
   resolveDirectMediaMetadata,
 } from "../tools/directMediaMetadata";
+import { MAX_DIRECT_MEDIA_DURATION } from "../tools/parseMediaMetaData";
 import {
   type DirectMediaProbeResult,
   type ExtractedUrlInfo,
@@ -33,6 +34,19 @@ export interface DirectMediaAssemblyInput {
    * Entry 7 只进聊天卡片的预览图不走这个字段。
    */
   cover?: string;
+}
+
+/**
+ * 直链时长可信：有限、> 0、≤ 24 小时（直播的 6 小时在内）。损坏或恶意的文件能报出天文数字，
+ * 原样写进 `&1` 的 `d` 就会按这个时长点播。探测时长与容器时长用同一个口径。
+ */
+function isTrustedDirectMediaDuration(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= MAX_DIRECT_MEDIA_DURATION
+  );
 }
 
 export class InputPlatformAnalysis {
@@ -65,20 +79,14 @@ export class InputPlatformAnalysis {
       isLive: probeResult.isLive,
     });
     const resolvedCover = cover?.trim() || DIRECT_MEDIA_DEFAULT_COVERS[kind];
-    const probeDuration =
-      typeof probeResult.duration === "number" &&
-      Number.isFinite(probeResult.duration) &&
-      probeResult.duration > 0
-        ? probeResult.duration
+    // 探测时长不可信时改用容器时长；两个都不可信按「未知」发 0，不截到上限
+    const probeDuration = probeResult.duration;
+    const containerDuration = containerTags?.duration;
+    const rawDuration = isTrustedDirectMediaDuration(probeDuration)
+      ? probeDuration
+      : isTrustedDirectMediaDuration(containerDuration)
+        ? containerDuration
         : 0;
-    const containerDuration =
-      probeDuration <= 0 &&
-      typeof containerTags?.duration === "number" &&
-      Number.isFinite(containerTags.duration) &&
-      containerTags.duration > 0
-        ? containerTags.duration
-        : 0;
-    const rawDuration = probeDuration > 0 ? probeDuration : containerDuration;
     const duration = rawDuration > 0 ? Math.max(1, Math.round(rawDuration)) : 0;
 
     return {

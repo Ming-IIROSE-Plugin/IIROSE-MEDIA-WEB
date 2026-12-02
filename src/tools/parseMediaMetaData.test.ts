@@ -158,6 +158,53 @@ describe("ParseMediaMetaData", () => {
     expect(broken.failed).toBe(true);
   });
 
+  it("缺 #EXT-X-ENDLIST 的列表：getM3U8Duration 累加 #EXTINF 取整（影视逐集取时长），probeM3U8 仍判直播 21600s", async () => {
+    // #EXTINF 合计 12.4 秒，漏写 ENDLIST
+    const noEndList = [
+      "#EXTM3U",
+      "#EXT-X-TARGETDURATION:7",
+      "#EXT-X-MEDIA-SEQUENCE:0",
+      "#EXTINF:6.2,",
+      "ep01-0.ts",
+      "#EXTINF:6.2,",
+      "ep01-1.ts",
+    ].join("\n");
+    const url = "https://cdn.example.com/drama/ep01/index.m3u8";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => textResponse(noEndList)),
+    );
+
+    await expect(ParseMediaMetaData.getM3U8Duration(url)).resolves.toBe(12);
+
+    // 直链 @ 点播的直播判定不变
+    const probed = await ParseMediaMetaData.probeM3U8(url);
+    expect(probed.isLive).toBe(true);
+    expect(probed.duration).toBe(LIVE_STREAM_DEFAULT_DURATION);
+  });
+
+  it("getM3U8Duration：缺 ENDLIST 且 #EXTINF 合计为 0 时返回 0（不回落 21600），读取失败仍返回 0", async () => {
+    const noSegments =
+      "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => textResponse(noSegments)),
+    );
+    await expect(
+      ParseMediaMetaData.getM3U8Duration("https://cdn.example.com/empty.m3u8"),
+    ).resolves.toBe(0);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => textResponse("gone", 404)),
+    );
+    await expect(
+      ParseMediaMetaData.getM3U8Duration(
+        "https://cdn.example.com/missing.m3u8",
+      ),
+    ).resolves.toBe(0);
+  });
+
   it("代理回退的 M3U8 带 X-Proxy-Truncated: 1 时判失败降级为 duration: 0，不误判直播或截断时长", async () => {
     const truncatedVod = "#EXTM3U\n#EXTINF:10.0,\ns1.ts\n#EXTINF:10.0,\ns2.ts";
     const fetchMock = vi

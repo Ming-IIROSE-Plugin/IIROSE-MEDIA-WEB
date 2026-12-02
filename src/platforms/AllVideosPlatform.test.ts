@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // 多源剧集：多集开插件自有选集面板（不再有「正序点播」宿站菜单），
 // 单项单播报、多项批量播报、按面板给的顺序播放、保留 150ms 呼吸与逐项失败提示。
@@ -27,7 +27,12 @@ const socket = vi.hoisted(() => ({ send: vi.fn(), sendMessage: vi.fn() }));
 vi.mock("../iirose_func/Socket/Announce", () => ({ Announce: announce }));
 vi.mock("./episodePickerPort", () => episodePicker);
 vi.mock("../tools/parseMediaMetaData", () => ({ ParseMediaMetaData: meta }));
-vi.mock("../iirose_func/Socket", () => ({ Socket: vi.fn(() => socket) }));
+// `new Socket()` 要拿到同一个 socket：箭头函数不能当构造函数
+vi.mock("../iirose_func/Socket", () => ({
+  Socket: vi.fn(function () {
+    return socket;
+  }),
+}));
 
 import { IIROSEUtils } from "../iirose_func/IIROSEUtils";
 import { ShowMessage } from "../iirose_func/ShowMessage";
@@ -191,6 +196,54 @@ describe("多集开选集面板", () => {
     expect(warn).toHaveBeenCalled();
     expect(episodePicker.openEpisodePicker).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("缺 #EXT-X-ENDLIST 的剧集按 #EXTINF 合计点播", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("单集点播：真实 getM3U8Duration 取时长，&1 的 d 与卡片时长都是 #EXTINF 合计，不是直播的 21600", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { ParseMediaMetaData: actual } = await vi.importActual<
+      typeof import("../tools/parseMediaMetaData")
+    >("../tools/parseMediaMetaData");
+    meta.getM3U8Duration.mockImplementation((url?: string) =>
+      actual.getM3U8Duration(String(url)),
+    );
+    // #EXTINF 合计 12.4 秒，漏写 ENDLIST
+    const noEndList = [
+      "#EXTM3U",
+      "#EXT-X-TARGETDURATION:7",
+      "#EXTINF:6.2,",
+      "1-0.ts",
+      "#EXTINF:6.2,",
+      "1-1.ts",
+    ].join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        url: playList[0].url,
+        headers: { get: () => null },
+        text: async () => noEndList,
+      })),
+    );
+    // 走真实的 sendVideoMedia → Media 组装卡片与 &1
+    sendVideoMedia.mockRestore();
+
+    await AllVideosPlatform.VOD({
+      ...drama,
+      playList: [playList[0]],
+    } as PlatformData);
+
+    expect(meta.getM3U8Duration).toHaveBeenCalledWith(playList[0].url);
+    const event = JSON.parse(String(socket.send.mock.calls[0][0]).slice(2));
+    expect(event).toMatchObject({ n: "某剧", d: 12 });
+    const card = JSON.parse(String(announce.sendMediaCard.mock.calls[0][1]));
+    expect(card.m).toMatch(/>>1080>>12秒$/);
   });
 });
 

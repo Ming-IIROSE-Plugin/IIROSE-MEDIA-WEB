@@ -292,6 +292,46 @@ describe("直链点播链路与交接边界", () => {
     expect(probeDurationWins.duration).toBe(120);
   });
 
+  it("buildDirectMediaData 时长不可信（非有限、≤ 0 或 > 86400）按未知处理：探测时长作废改用合法的容器时长，两个都不合法发 0", () => {
+    const durationOf = (probeDuration: number, containerDuration?: number) =>
+      InputPlatformAnalysis.buildDirectMediaData({
+        extracted: {
+          url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+          originalInput: "@https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+        },
+        resolvedUrl: "https://cdn.example.com/a1b2c3d4e5f6a7b8.mp4",
+        probeResult: {
+          isMedia: true,
+          type: "video",
+          duration: probeDuration,
+          format: "mp4",
+        },
+        containerTags:
+          containerDuration === undefined
+            ? undefined
+            : { duration: containerDuration },
+      }).duration;
+
+    // 只有探测时长且不可信：不截到上限，发 0
+    expect(durationOf(1e300)).toBe(0);
+    expect(durationOf(Infinity)).toBe(0);
+    // 探测时长作废时改用合法的容器时长
+    expect(durationOf(1e300, 185.4)).toBe(185);
+    expect(durationOf(Infinity, 185.4)).toBe(185);
+    expect(durationOf(86401, 185.4)).toBe(185);
+    // 两个都不合法
+    expect(durationOf(1e300, 1e300)).toBe(0);
+    expect(durationOf(0, Infinity)).toBe(0);
+    expect(durationOf(-5, -5)).toBe(0);
+    // 24 小时含边界，两个来源同一口径
+    expect(durationOf(86400)).toBe(86400);
+    expect(durationOf(86401)).toBe(0);
+    expect(durationOf(0, 86400)).toBe(86400);
+    expect(durationOf(0, 86400.5)).toBe(0);
+    // 直播 6 小时仍在上限内
+    expect(durationOf(LIVE_STREAM_DEFAULT_DURATION)).toBe(21600);
+  });
+
   it("buildDirectMediaData 三态默认封面与卡片颜色：isLive 优先于 type，空白 cover 回落默认，显式 cover 只换封面不换颜色", () => {
     const build = (probe: Partial<DirectMediaProbeResult>, cover?: string) =>
       InputPlatformAnalysis.buildDirectMediaData({
@@ -591,6 +631,97 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       s: "s://cdn.example.com/a1b2c3d4e5f6a7b8#ext=.mp3",
       o: "s://cdn.example.com/a1b2c3d4e5f6a7b8",
       d: 210,
+    });
+  });
+
+  it("150 字带 RLO 的 #EXTINF 标题：从 m3u8 正文到卡片 m 与 &1 的 n，都是去掉 RLO 后截成 99 字加「…」", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const visible = Array.from(
+      { length: 150 },
+      (_, i) => "甲乙丙丁戊己庚辛壬癸"[i % 10],
+    ).join("");
+    const rloTitle = `${visible.slice(0, 10)}\u202E${visible.slice(10)}`;
+    const expected = `${visible.slice(0, 99)}…`;
+    const playlist = [
+      "#EXTM3U",
+      `#EXTINF:10.0,${rloTitle}`,
+      "seg0.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        url: "https://cdn.example.com/a1b2c3d4e5f6a7b8.m3u8",
+        headers: { get: () => null },
+        text: async () => playlist,
+      } as unknown as Response),
+    );
+    const sent: string[] = [];
+    vi.spyOn(Socket.prototype, "send").mockImplementation((msg: string) => {
+      sent.push(msg);
+    });
+    vi.spyOn(Announce, "sendMediaCard").mockImplementation((sock, card) => {
+      sock.send(card);
+    });
+
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/a1b2c3d4e5f6a7b8.m3u8",
+      vi.fn(),
+    );
+
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0]).m).toBe(
+      `m__4=1>${expected}>example.com · HLS>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>10秒`,
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: expected,
+      r: "example.com · HLS",
+      d: 10,
+    });
+    expect(sent.join("\n")).not.toContain("\u202E");
+  });
+
+  it("#EXTINF:1e300 的点播 m3u8：时长不可信按未知处理，&1 发 d: 0，卡片不写时长段", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const playlist = [
+      "#EXTM3U",
+      "#EXTINF:1e300,",
+      "seg0.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        url: "https://cdn.example.com/vod/movie.m3u8",
+        headers: { get: () => null },
+        text: async () => playlist,
+      } as unknown as Response),
+    );
+    const sent: string[] = [];
+    vi.spyOn(Socket.prototype, "send").mockImplementation((msg: string) => {
+      sent.push(msg);
+    });
+    vi.spyOn(Announce, "sendMediaCard").mockImplementation((sock, card) => {
+      sock.send(card);
+    });
+
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/vod/movie.m3u8",
+      vi.fn(),
+    );
+
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0]).m).toBe(
+      `m__4=1>movie>example.com · HLS>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>`,
+    );
+    expect(JSON.parse(sent[1].slice(2))).toMatchObject({
+      n: "movie",
+      r: "example.com · HLS",
+      d: 0,
     });
   });
 
