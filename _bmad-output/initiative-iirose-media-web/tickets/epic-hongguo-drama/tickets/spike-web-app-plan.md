@@ -67,3 +67,4 @@ context:
 - 2026-12-03 独立评估（gemini-4-neon）推翻 §24 的 vtable 结论：0x284888 是 D1 析构不是构造；0x3d4910 只有 3 槽，+0x20 越界读到下一张表的 RTTI 槽。按评估实验换 ctx 后 `0x03000001` 完整返回 `String[]`（`["X-Neptune","269469664|…"]`，err=None）。⇒ 卡点不是缺注册表，是 ctx 类型错配；剩余项见 §25.4。
 - 2026-12-03 离线签名跑通：修 `va_list`、改用「`[ctx+0x18]` 的 vptr == 0x3d67a0」选 ctx（本次 `0x5000aa38`），用抓包真实 URL+header 调 `0x03000001`，返回完整 `X-Argus/X-Gorgon/X-Helios/X-Khronos/X-Ladon/X-Medusa`，err=None。与抓包结构一致、值随设备参数不同。详见 §26。
 - 2026-12-03 输入面差分：跨进程同输入完全可复现；同进程重复同一 URL 时 Helios/Khronos/Argus/Ladon 不变、Gorgon/Medusa 变；改 query 或 path 时 Helios 全串不变、Gorgon 变。⇒ Helios 是设备级常量，Gorgon 覆盖 URL 且逐次变化。纯浏览器只需搬「设备常量 + 按请求哈希」两类，详见 §27。
+- 2026-12-03 Gorgon 构造点定位：header 在 `0x2a1294/0x2a1298` 逐字节拼接；Gorgon 值先在 `0x50017a00` 生成再 memcpy 到 header 表。尾巴不是 URL 的 SHA1/MD5（已逐一试算不匹配，堆里也无 20 字节摘要）。下一步按 §28.3 抓 append 来源。纯浏览器仍缺算法本体。
