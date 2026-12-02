@@ -42,16 +42,16 @@ describe("directMediaCovers", () => {
     it("按同一分流给出定稿的三态地址", () => {
       expect(
         resolveDefaultDirectMediaCover({ type: "video", isLive: false }),
-      ).toBe("https://r.iirose.com/i/26/12/2/14/0421-7C.jpg");
+      ).toBe("https://r.iirose.com/i/26/12/3/3/4908-O6.jpg");
       expect(
         resolveDefaultDirectMediaCover({ type: "music", isLive: false }),
-      ).toBe("https://r.iirose.com/i/26/12/2/14/0423-E0.jpg");
+      ).toBe("https://r.iirose.com/i/26/12/3/3/4909-NT.jpg");
       expect(
         resolveDefaultDirectMediaCover({ type: "music", isLive: true }),
-      ).toBe("https://r.iirose.com/i/26/12/2/14/0424-GS.jpg");
+      ).toBe("https://r.iirose.com/i/26/12/3/3/4911-CG.jpg");
       expect(
         resolveDefaultDirectMediaCover({ type: "video", isLive: true }),
-      ).toBe("https://r.iirose.com/i/26/12/2/14/0424-GS.jpg");
+      ).toBe("https://r.iirose.com/i/26/12/3/3/4911-CG.jpg");
       expect(resolveDefaultDirectMediaCover({})).toBe(
         DIRECT_MEDIA_DEFAULT_COVERS.audio,
       );
@@ -61,9 +61,9 @@ describe("directMediaCovers", () => {
   describe("封面地址", () => {
     it("定稿地址：视频 / 音频 / 直播", () => {
       expect(DIRECT_MEDIA_DEFAULT_COVERS).toEqual({
-        video: "https://r.iirose.com/i/26/12/2/14/0421-7C.jpg",
-        audio: "https://r.iirose.com/i/26/12/2/14/0423-E0.jpg",
-        live: "https://r.iirose.com/i/26/12/2/14/0424-GS.jpg",
+        video: "https://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
+        audio: "https://r.iirose.com/i/26/12/3/3/4909-NT.jpg",
+        live: "https://r.iirose.com/i/26/12/3/3/4911-CG.jpg",
       });
     });
 

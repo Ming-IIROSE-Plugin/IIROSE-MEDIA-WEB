@@ -1,6 +1,9 @@
 // node render3.mjs <gen3.html> <outDir> [filterRegex]
 // Loads the generator page in headless Chromium (WebGL via SwiftShader) and writes one
-// 1024×1024 PNG per scheme × kind. Downscaling to 512 happens afterwards with ImageMagick.
+// 1024×1024 PNG per scheme × kind (deterministic: same code, same pixels). The hosted covers
+// (../final) are these renders at full size, exported with
+// magick in.png -strip -interlace Plane -quality 90 -sampling-factor 4:2:0 out.jpg
+// ../png only keeps 512×512 previews (Lanczos downscales): render afresh for in.png.
 import { createRequire } from "module";
 import { writeFileSync, mkdirSync } from "fs";
 import { pathToFileURL } from "url";

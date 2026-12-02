@@ -14,9 +14,9 @@ import { LIVE_STREAM_DEFAULT_DURATION } from "../tools/parseMediaMetaData";
 
 // 直链三态默认封面与卡片颜色（Entry 5 定稿）。这里写字面值、不从 directMediaCovers 导入：
 // 常量写错时，报文断言和模块单测会一起红。
-const VIDEO_COVER = "https://r.iirose.com/i/26/12/2/14/0421-7C.jpg";
-const AUDIO_COVER = "https://r.iirose.com/i/26/12/2/14/0423-E0.jpg";
-const LIVE_COVER = "https://r.iirose.com/i/26/12/2/14/0424-GS.jpg";
+const VIDEO_COVER = "https://r.iirose.com/i/26/12/3/3/4908-O6.jpg";
+const AUDIO_COVER = "https://r.iirose.com/i/26/12/3/3/4909-NT.jpg";
+const LIVE_COVER = "https://r.iirose.com/i/26/12/3/3/4911-CG.jpg";
 const VIDEO_COLOR = "140A10";
 const AUDIO_COLOR = "110B18";
 const LIVE_COLOR = "17080C";
@@ -462,7 +462,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       n: "movie",
       r: "example.com · HLS",
       d: 126,
-      c: "s://r.iirose.com/i/26/12/2/14/0421-7C.jpg",
+      c: "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
     });
     expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 
@@ -482,7 +482,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       n: "channel",
       r: "直播 · example.com",
       d: LIVE_STREAM_DEFAULT_DURATION,
-      c: "s://r.iirose.com/i/26/12/2/14/0424-GS.jpg",
+      c: "s://r.iirose.com/i/26/12/3/3/4911-CG.jpg",
     });
     expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
   });
@@ -915,7 +915,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       n: "夜曲",
       r: "周杰伦",
       d: 215,
-      c: "s://r.iirose.com/i/26/12/2/14/0423-E0.jpg",
+      c: "s://r.iirose.com/i/26/12/3/3/4909-NT.jpg",
     });
     expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 
@@ -933,7 +933,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       n: "千与千寻",
       r: "宫崎骏",
       d: 185,
-      c: "s://r.iirose.com/i/26/12/2/14/0421-7C.jpg",
+      c: "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
     });
     expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 
@@ -1144,12 +1144,12 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     expect(JSON.parse(sent[0]).m).toContain(`>${LIVE_COVER}>${LIVE_COLOR}>`);
     expect(JSON.parse(sent[0]).mc).toBe(LIVE_COLOR);
     expect(JSON.parse(sent[1].slice(2)).c).toBe(
-      "s://r.iirose.com/i/26/12/2/14/0424-GS.jpg",
+      "s://r.iirose.com/i/26/12/3/3/4911-CG.jpg",
     );
     expect(JSON.parse(sent[2]).m).toContain(`>${AUDIO_COVER}>${AUDIO_COLOR}>`);
     expect(JSON.parse(sent[2]).mc).toBe(AUDIO_COLOR);
     expect(JSON.parse(sent[3].slice(2)).c).toBe(
-      "s://r.iirose.com/i/26/12/2/14/0423-E0.jpg",
+      "s://r.iirose.com/i/26/12/3/3/4909-NT.jpg",
     );
     expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 

@@ -1,7 +1,7 @@
 /**
  * 直链三态默认封面与配套卡片颜色（Entry 5 定稿：第三轮 04 流光）。
  *
- * - 封面托管在宿站图床 r.iirose.com（512×512 JPEG），只用稳定的 https:// 地址：
+ * - 封面托管在宿站图床 r.iirose.com（1024×1024 JPEG），只用稳定的 https:// 地址：
  *   `&1` 播放报文对封面做 `substring(4)`、宿站再补回 `http` 前缀，data:/blob: 会破图。
  * - 卡片颜色是 6 位十六进制、不带 `#`：宿站自己解析它来给卡片上色（房间聊天里是
  *   `rgba(R,G,B,.3)` 底色加 `.5` 边框），带 `#` 会解析失败。卡片文字被强制为白色，
@@ -11,9 +11,9 @@
 export type DirectMediaCoverKind = "video" | "audio" | "live";
 
 export const DIRECT_MEDIA_DEFAULT_COVERS = {
-  video: "https://r.iirose.com/i/26/12/2/14/0421-7C.jpg",
-  audio: "https://r.iirose.com/i/26/12/2/14/0423-E0.jpg",
-  live: "https://r.iirose.com/i/26/12/2/14/0424-GS.jpg",
+  video: "https://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
+  audio: "https://r.iirose.com/i/26/12/3/3/4909-NT.jpg",
+  live: "https://r.iirose.com/i/26/12/3/3/4911-CG.jpg",
 } as const satisfies Record<DirectMediaCoverKind, string>;
 
 export const DIRECT_MEDIA_CARD_COLORS = {
