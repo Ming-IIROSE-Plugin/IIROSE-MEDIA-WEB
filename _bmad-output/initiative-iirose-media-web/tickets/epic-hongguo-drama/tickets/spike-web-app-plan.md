@@ -58,3 +58,5 @@ context:
 - 关键结论：搜索 / 剧集详情（含整部剧 `video_list`）/ 批量取播放地址 / 付费状态全部抓到；直链为 TOS 签名 MP4，约 6 小时有效，无 Cookie/Referer/UA 也可 Range 拉流。
 - 未完成：真站 `@` 点播实测（自动化进房失败，非红果问题）；登录/会员接口未抓（需维护者账号）。
 - 原始抓包在 `/root/flows`（未入库），素材在 `materials/hongguo-drama/`（已 gitignore）。
+- 2026-12-02 修正 §19/§20 的假象：v1 载入器只应用 `.rela.dyn`，`.rela.plt` 的 135 条 `JUMP_SLOT` 未写 GOT，`pthread_mutex_lock` 的 PLT `br x17` 跳到 0 被 `addr<0x1000` 当成正常返回（`x0` 里的锁地址被误读成「返回的空 `.bss` 对象」）。v2 载入器（`/root/hg-data/emu/emul.py` + `jni_shim.py` + `run_native.py`）两张表都应用、按符号名建桩、用 `RETURN_ADDR` 当退出点；`op=0x01000001` 端到端复现 frida 预言机（`"3b346d"`/`{42,116,84,80}` → `"http"`）。当前卡点：GET 签名要 ctx 参数表（`0x1851d4`），init 拿不到有效句柄（缺 Java 回调注册）。详见 `hongguo-api-probe.md` §21。
+- 2026-12-02 本轮只改摸底文档与机外分析脚本（`/root/hg-data/emu/`），没有插件代码改动；跳过 review lens（无 diff 可审）。

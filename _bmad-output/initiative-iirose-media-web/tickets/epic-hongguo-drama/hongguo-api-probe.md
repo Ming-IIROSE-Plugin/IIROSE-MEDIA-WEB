@@ -673,6 +673,8 @@ tag 15 -> 0x1832c0   （native `a` 的 JNI 调用实际走这一支）
 - 分派确实进了 tag 15 的 handler `0x1832c0`（与 §16 修正后的静态解一致），走到最后返回一个空的 `.bss` 对象；
 - 全程没有 JNI/PLT 调用 ⇒ 不是缺桩，而是**库内部的初始化状态没建立**：真实流程里 MSManager/MetaSec 在 App 启动时由 Java 侧灌入设备指纹、配置与密钥，native 侧才有可用的上下文；裸跑时这些全局还是 0，于是走「未就绪」分支直接返回。
 
+> 更正：本段与本节表格中的「0 JNI / 0 PLT / 返回空 `.bss` 对象」是载入器缺陷（§21），不是库的行为。
+
 ### 19.3 下一步
 
 1. 在 `0x188f58` 入口前，用 `JNI_OnLoad` + `0x188f58(op=0x05000001/0x01000003)` 这些**初始化命令**（§13.3 里 Java 启动时调的那两条）把状态建起来，再发 `0x01000001`；
@@ -682,6 +684,8 @@ tag 15 -> 0x1832c0   （native `a` 的 JNI 调用实际走这一支）
 这套东西现在全部跑在宿主机上，几十秒一轮，不再受 TCG 模拟器和反调试的制约。
 
 ## 20. 模拟器路线的真实边界（2026-12-02）
+
+> **更正（见 §21）**：本节的前提（"裸跑零 JNI、零外部调用，库内部未就绪"）是载入器缺陷造成的假象，结论已推翻；保留作过程记录。
 
 按 §19.3 试了初始化：`JNI_OnLoad(vm, 0)` + 两条 init 命令（`0x01000003` / `0x05000001`）都执行完了，结论没变——**返回同一个空 `.bss` 对象、零 JNI 调用、零外部调用**。
 
@@ -711,9 +715,93 @@ tag 15 -> 0x1832c0   （native `a` 的 JNI 调用实际走这一支）
 
 ### 20.3 摆在面前的两条路
 
-| 路线 | 现状 | 代价 | 风险 |
-| --- | --- | --- | --- |
+| 路线                                | 现状                                            | 代价              | 风险                            |
+| ----------------------------------- | ----------------------------------------------- | ----------------- | ------------------------------- |
 | A. App 预言机（`signer/signer.py`） | **已端到端跑通**（§11.10：搜索 200 + 数据完整） | 需常驻设备/云手机 | 依赖 App 存活，不是「纯浏览器」 |
-| B. 模拟器完整复现 | 入口、跳表、handler 全部解出；缺运行时 | 以周计 | 版本升级可能重来 |
+| B. 模拟器完整复现                   | 入口、跳表、handler 全部解出；缺运行时          | 以周计            | 版本升级可能重来                |
 
 纯浏览器要的是 B，但 B 已经不是「再推一轮」的量级。这个取舍按 epic 的规矩需要维护者拍板。
+
+## 21. 更正 §19/§20：载入器漏掉 `.rela.plt`，之前的「未就绪」是假象（2026-12-02）
+
+结论：§19.1 的「12,699 条指令、0 JNI、0 外部调用、返回空 `.bss` 对象」和 §20 的「库内部状态没建立、直接走未就绪分支」**都不成立**。v1 载入器只应用了 `.rela.dyn`，135 条 `JUMP_SLOT` 从未写进 GOT；第一次外部调用就跳进了 0x0，被脚本误判成「正常返回」。
+
+### 21.1 根因（可直接复算）
+
+`readelf -d libmetasec_ml.so` 给出两组重定位表：
+
+```
+RELA      0x1d60      RELASZ   407976 (0x639a8)   ← .rela.dyn
+JMPREL    0x65708     PLTRELSZ 3240   (0xca8)     ← .rela.plt（135 条 JUMP_SLOT）
+```
+
+v1 的 [emul.py](/root/hg-data/emu/emul.py) 写死 `rela_off=0x1D60, rela_sz=0x639A8`，区间终点正好是 `0x65708`——**`.rela.plt` 一条都没读到**。于是：
+
+1. `.got.plt` 里 `pthread_mutex_lock` 的槽位保持 0；
+2. `0x3c06f0` 的 PLT 桩执行 `ldr x17,[x16,#0x5f0]` 拿到 0，`br x17` 跳到 0x0；
+3. v1 的 hook 用 `if address < 0x1000: emu_stop()` 结束运行，把「跳到空指针」当成了「函数返回」；
+4. 返回时 `x0` 里仍是调用前装入的互斥锁地址 `0x466a30`，被读成「返回的 `.bss` 对象」。
+
+§16 的跳表、§17 的间接跳转、§18 的 ctor 结论不受影响，但 §19/§20 的「运行时缺失」判断是这条链上的误读。
+
+另外两个同时修掉的缺陷：
+
+- **JNI 函数表索引整体偏 1**：v1 的 `IDX` 把 `NewStringUTF` 记成 168，实际是 **167**（`jni.h` 的 231 个槽位 + 4 个 reserved；`RegisterNatives=215` 与库里 `0x6b8` 的调用一致，可以交叉校验）。即使 GOT 修好，JNI 语义也会错位。
+- **返回哨兵与空指针不可区分**：v1 把 `LR` 设成 0 当「返回」，任何 `br` 到 0 都被当成正常结束。v2 改用 `RETURN_ADDR=0x0FFF0000` 作为 `emu_start(until=...)` 的退出点，跳 0 会作为 `UC_ERR_FETCH_UNMAPPED` 报出来。
+
+### 21.2 v2 载入器做了什么
+
+`/root/hg-data/emu/emul.py`（v2）：
+
+- 从 `PT_DYNAMIC` 取 `DT_RELA/DT_RELASZ` **和** `DT_JMPREL/DT_PLTRELSZ`，两张表都应用；
+- 未定义符号按 **符号名** 分配独立 `ret` 桩（237 个），执行到桩时在 Python 里按名字实现语义（malloc/memcpy/pthread_*/JNI 之外约 40 个 libc 入口，未实现的默认返回 0 并记账）；
+- `.init_array` 从 `DT_INIT_ARRAY/DT_INIT_ARRAYSZ` 读，不再写死 `0x3e80c0`；
+- 196 处 `svc #0`：unicorn 2.1.4 没有 `UC_ARM64_INS_SVC`，在 code hook 里跳过并把 `x0` 置 -1（fail-closed，记日志）；
+- `pthread_cond_wait` 超过 2000 次直接中止，避免把「等初始化」的空转当成 10 分钟超时。
+
+JNI 侧 `/root/hg-data/emu/jni_shim.py` 补齐了 `GetObjectClass/FindClass/GetMethodID/CallObjectMethodV/NewObjectArray/SetObjectArrayElement/ExceptionCheck` 等，并把 `String.getBytes` 实现成「取 C 串 → 造 byte[]」，这样库里的 Java 反射辅助函数才能在裸跑里走通。
+
+### 21.3 复跑结果（本机，2026-12-02）
+
+```
+cd /root/hg-data/emu
+/root/venv-rev/bin/python emul.py          # 载入器自检
+/root/venv-rev/bin/python run_native.py    # 解密 + init + GET 签名
+```
+
+| 检查项         | 结果                                                                                                                                                                                                                    |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 重定位         | relative 16891 / **jump_slot 135** / glob_dat 4 / abs64 104 / other 0                                                                                                                                                   |
+| GOT 未绑定槽位 | **0**（v1 时 `.got.plt` 整片为 0）                                                                                                                                                                                      |
+| 桩符号         | 237                                                                                                                                                                                                                     |
+| `.init_array`  | 16/16 正常返回；实际调用 `pthread_mutex_lock/unlock` 25 次、`malloc` 68、`pthread_getspecific` 86、`pthread_once` 2、`memcpy` 12、`clock_gettime` 3、`strtol/strlen/memset/getauxval/syscall/__cxa_atexit` 等，共 21 类 |
+| XOR 助手回归   | `sub_17D5A4` 输出与手算逐字节一致（`02de2410…15000000`，key 的 0 字节处截断）                                                                                                                                           |
+
+**op `0x01000001`（字符串解密）端到端跑通**，与 §13.3 的 frida 预言机同参同结果：
+
+```
+k3.a(0x01000001, 0, 0, "3b346d", {42,116,84,80})  ->  "http"
+```
+
+执行路径：`NewStringUTF("utf-8")` → `EnsureLocalCapacity` → `GetObjectClass(key)` → `GetMethodID("getBytes")` → `CallObjectMethodV` → `GetArrayLength(6)` / `GetByteArrayRegion(0,6)` → 读 payload（4 字节）→ `NewStringUTF("http")`；返回的句柄读回即 `http`。共 18 次 JNI 调用、10 次 `malloc`，没有异常。
+
+⇒ **库内部的上下文对这条命令是够用的**，§19.2「初始化状态没建立所以直接返回」被直接推翻；真正缺的只是 JNI 反射层，而它已经补上。
+
+### 21.4 初始化的新边界
+
+- **`0x05000001` 现在能跑完**（返回 0，不崩）。它调用 `FindClass`/`GetVersion`/`GetArrayLength`/`GetObjectRefType`/`NewGlobalRef`/`DeleteLocalRef`，外部走 `gettid`、`__system_property_find`、`__errno`。
+- 前提是先把库缓存的 `JNIEnv*` 塞进 `.bss`：`0x3e8368` 是 `R_AARCH64_RELATIVE → 0x460c40`，`0x460c40` 里存 `JNIEnv*`，真机上由 SDK 初始化写入。裸跑时它是 0，`ldr x8,[x0]` 会在 `0x29825c` 崩；写入 `ENV_STRUCT` 后即通过。
+- **`0x03000001`（GET 签名）**：`ctx=0` 时直接返回 0；给一个非 0 但无效的 ctx 会进入真正链路（176 次 JNI 调用、4 次 `NewStringUTF`），然后在 `0x1851d4` 的 `ldr x15,[x16,x17]` 读未映射崩掉——`x16 = [x4 + x26*8]` 是 **ctx 参数表**，`x16=0` 说明 ctx 结构体是空的。
+- `ctx` 就是 Java 侧 `h5.f462667a` 那个 `long`，由 native 在 SDK 初始化时回调 `h5.a(long)` 写入（`a3.b(long)`）。裸跑里这个回调对象没有注册，所以拿不到有效句柄。
+
+### 21.5 修正后的代价判断
+
+§20.3 的「在模拟器里跑出真签名 = 重建一个够用的 Android 运行时，以周计」需要下调：
+
+- 运行时子集（重定位、ctor、libc/pthread、JNI 反射、字符串解密）**已经能跑**，不再是缺口；
+- 剩下三件事按依赖排序：
+  1. **ctx 结构体**：从 `h5.a(long)` 的回调现场（真机 frida 或 `RegisterNatives` 后的 Java 对象）拿到句柄，或逆向 `0x1851d4` 之前那张参数表的初始化，得到 80+ 设备参数的布局；
+  2. **Java 回调注册**：`a3`/`h5` 与 `NetworkParams` 的回调对象，决定 init 能否返回可用句柄；
+  3. **`svc #0` 语义**：现在 fail-closed，签名链路若真的 `open/read/ioctl`（读 `/proc`、`/system`）需要按 syscall 号补实现。
+
+真机侧的 A 路线（App 预言机）仍是唯一端到端可用的签名来源；B 路线从「以周计」变成「补 ctx + 回调 + 少量 syscall」，但依旧不是「再推一轮」的量级。
