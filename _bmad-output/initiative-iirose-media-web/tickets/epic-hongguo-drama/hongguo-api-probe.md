@@ -868,11 +868,11 @@ x0 = *(sp)              ; GetEnv 写回的 JNIEnv*
 
 ### 23.1 真实初始化序列（来自 `i3.java`，jadx 单类反编译）
 
-| 步骤 | Java 侧 | native 调用 | 作用 |
-| --- | --- | --- | --- |
-| 1 | `i3.b(context, "metasec_ml")` | `k3.a(0x01000003, 0, 0, null, Context)` | 把 applicationContext 交给 native（`GetObjectRefType`/`NewGlobalRef`/`DeleteLocalRef` 缓存） |
-| 2 | `i3.c()` | `k3.a(0x04000001, 0, 0, configJson, null)` | 初始化，返回 Java `Boolean` |
-| 3 | `i3.a(appID)` | `k3.a(0x04000002, 0, 0, null, null)` | 返回 Java `Long`，即后面签名用的 ctx 句柄 |
+| 步骤 | Java 侧                       | native 调用                                | 作用                                                                                         |
+| ---- | ----------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| 1    | `i3.b(context, "metasec_ml")` | `k3.a(0x01000003, 0, 0, null, Context)`    | 把 applicationContext 交给 native（`GetObjectRefType`/`NewGlobalRef`/`DeleteLocalRef` 缓存） |
+| 2    | `i3.c()`                      | `k3.a(0x04000001, 0, 0, configJson, null)` | 初始化，返回 Java `Boolean`                                                                  |
+| 3    | `i3.a(appID)`                 | `k3.a(0x04000002, 0, 0, null, null)`       | 返回 Java `Long`，即后面签名用的 ctx 句柄                                                    |
 
 `configJson` 是 `u2.toNativeValue()` 的 `JSONArray`，顺序固定：
 
@@ -900,12 +900,12 @@ cd /root/hg-data/emu
 /root/venv-rev/bin/python sign_probe.py
 ```
 
-| 阶段 | 结果 |
-| --- | --- |
-| `0x01000003` + Context | 返回 0，缓存 Context |
-| `0x04000001` + configJson | 3.0s，51 次 JNI、885 次 malloc、3 次 `pthread_create`，返回 **Boolean=true** |
-| `0x04000002` | 返回 **Long=0x50007a50**（原生堆对象，即 ctx） |
-| `0x03000001` + ctx + URL | 20 次 JNI，产出 `d8b674543fc0b023b69f6a3f5a0f287d458ea204`（40 位十六进制，设备标识）与 `-269476040-167774bf518c11948aa0784351ccf5a9` 这类签名物料 |
+| 阶段                      | 结果                                                                                                                                               |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x01000003` + Context    | 返回 0，缓存 Context                                                                                                                               |
+| `0x04000001` + configJson | 3.0s，51 次 JNI、885 次 malloc、3 次 `pthread_create`，返回 **Boolean=true**                                                                       |
+| `0x04000002`              | 返回 **Long=0x50007a50**（原生堆对象，即 ctx）                                                                                                     |
+| `0x03000001` + ctx + URL  | 20 次 JNI，产出 `d8b674543fc0b023b69f6a3f5a0f287d458ea204`（40 位十六进制，设备标识）与 `-269476040-167774bf518c11948aa0784351ccf5a9` 这类签名物料 |
 
 ### 23.4 当前唯一剩下的洞
 
@@ -932,6 +932,6 @@ cd /root/hg-data/emu
 
 ### 23.5 下一步
 
-1. 用写断点定位「谁把 0 写进那个 VM 槽」：`0x186550` 的源槽在 `x4 + x0*8`，顺着槽的最后一次写找到加载自哪个全局（很可能是一张 24～48 项的注册表）。
+1. 用写断点定位「谁把 0 写进那个 VM 槽」：`0x186550` 的源槽是 `x4+x0*8 == 0x100ff6c0`，最后一次写来自 `0x1851dc` 的 `ldr x15,[x16,x17]`（间接读），读出的值就是 0。继续沿链追：`0x100fe6a0 → 0x500140a0 → 0x3ecec8 → 0x295bcc → 0x3d4910 → 0`，终点 `0x3d4910` 是 `.data` 里的一张表，表项形如 `0x284888 / 0x284998 / 0x284a94 / 0 / 0 / 0x284c3c…`——即真实代码指针与空槽交替。空槽本应在初始化期被填上，当前是 0。
 2. 若该表由 `JNI_OnLoad` 填：需要让 `JNI_OnLoad` 不在假 VM 下 terminate —— 目标是把「libc++abi: %s」的异常点找出来（`__cxa_throw` 是静态链进库里的，可在 throw 落地处下断）。
 3. 备选：真机 frida 在 `h5.a(long)` 回调现场取 ctx 并 dump 对象图，与本模拟器里 `0x50007a50` 逐字段比对，缺什么补什么。
