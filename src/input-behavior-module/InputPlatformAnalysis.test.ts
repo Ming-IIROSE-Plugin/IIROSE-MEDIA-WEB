@@ -2,12 +2,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Input_Behavior_Module } from "./Input-Behavior-Module";
 import { InputPlatformAnalysis } from "./InputPlatformAnalysis";
 import { setPanelPresence } from "../listener/panelPresence";
-import { UrlExtractor } from "../tools/UrlExtractor";
+import {
+  type DirectMediaProbeResult,
+  UrlExtractor,
+} from "../tools/UrlExtractor";
 import { ShowMessage } from "../iirose_func/ShowMessage";
 import { Socket } from "../iirose_func/Socket";
 import { Announce } from "../iirose_func/Socket/Announce";
 import { PluginSettings } from "../settings/pluginSettings/PluginSettings";
 import { LIVE_STREAM_DEFAULT_DURATION } from "../tools/parseMediaMetaData";
+
+// 直链三态默认封面与卡片颜色（Entry 5 定稿）。这里写字面值、不从 directMediaCovers 导入：
+// 常量写错时，报文断言和模块单测会一起红。
+const VIDEO_COVER = "https://r.iirose.com/i/26/12/2/14/0421-7C.jpg";
+const AUDIO_COVER = "https://r.iirose.com/i/26/12/2/14/0423-E0.jpg";
+const LIVE_COVER = "https://r.iirose.com/i/26/12/2/14/0424-GS.jpg";
+const VIDEO_COLOR = "140A10";
+const AUDIO_COLOR = "110B18";
+const LIVE_COLOR = "17080C";
+/** 报文里不得再出现旧灰底收音机图与旧卡片颜色 */
+const LEGACY_DIRECT_DEFAULTS = /5918-8B|1e88e5/i;
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -176,7 +190,7 @@ describe("直链点播链路与交接边界", () => {
     expect(originalMethod).toHaveBeenCalledTimes(2);
   });
 
-  it("buildDirectMediaData 作为下游交接入口保底输出整数时长、分离 url/link、Entry 4 容器覆写与 Entry 5/7 封面位", () => {
+  it("buildDirectMediaData 作为下游交接入口保底输出整数时长、分离 url/link、Entry 4 容器覆写、三态默认封面与显式封面覆写", () => {
     const data = InputPlatformAnalysis.buildDirectMediaData({
       extracted: {
         url: "https://cdn.example.com/audio.oga",
@@ -196,7 +210,7 @@ describe("直链点播链路与交接边界", () => {
       type: "music",
       name: "测试曲目",
       singer: "example.com · OGA",
-      cover: "https://r.iirose.com/i/26/3/6/4/5918-8B.png",
+      cover: AUDIO_COVER,
       url: "https://cdn.example.com/audio.oga#ext=.ogg",
       link: "https://cdn.example.com/audio.oga",
       duration: 100,
@@ -277,6 +291,74 @@ describe("直链点播链路与交接边界", () => {
     });
     expect(probeDurationWins.duration).toBe(120);
   });
+
+  it("buildDirectMediaData 三态默认封面与卡片颜色：isLive 优先于 type，空白 cover 回落默认，显式 cover 只换封面不换颜色", () => {
+    const build = (probe: Partial<DirectMediaProbeResult>, cover?: string) =>
+      InputPlatformAnalysis.buildDirectMediaData({
+        extracted: {
+          url: "https://cdn.example.com/a1b2c3d4e5f6a7b8",
+          originalInput: "@https://cdn.example.com/a1b2c3d4e5f6a7b8",
+        },
+        resolvedUrl: "https://cdn.example.com/a1b2c3d4e5f6a7b8",
+        probeResult: { isMedia: true, duration: 60, ...probe },
+        cover,
+      });
+
+    expect(build({ type: "video", isLive: false })).toMatchObject({
+      type: "video",
+      cover: VIDEO_COVER,
+      color: VIDEO_COLOR,
+    });
+    expect(build({ type: "music", isLive: false })).toMatchObject({
+      type: "music",
+      cover: AUDIO_COVER,
+      color: AUDIO_COLOR,
+    });
+    expect(build({ type: "video", isLive: true })).toMatchObject({
+      type: "video",
+      cover: LIVE_COVER,
+      color: LIVE_COLOR,
+    });
+    // 无限音频流：形态仍是 music，但直播优先
+    expect(build({ type: "music", isLive: true })).toMatchObject({
+      type: "music",
+      cover: LIVE_COVER,
+      color: LIVE_COLOR,
+    });
+    // type 缺省按 music、isLive 缺省按 false
+    expect(build({})).toMatchObject({
+      type: "music",
+      cover: AUDIO_COVER,
+      color: AUDIO_COLOR,
+    });
+
+    // 空白串视为未传
+    expect(build({ type: "video" }, "   ")).toMatchObject({
+      cover: VIDEO_COVER,
+      color: VIDEO_COLOR,
+    });
+    expect(build({ type: "music", isLive: true }, "")).toMatchObject({
+      cover: LIVE_COVER,
+      color: LIVE_COLOR,
+    });
+
+    // 显式 cover 原样透传，卡片颜色仍按三态取值
+    expect(
+      build(
+        { type: "music", isLive: true },
+        "https://cdn.example.com/custom-cover.webp",
+      ),
+    ).toMatchObject({
+      cover: "https://cdn.example.com/custom-cover.webp",
+      color: LIVE_COLOR,
+    });
+    expect(
+      build({ type: "video" }, "https://cdn.example.com/custom-cover.webp"),
+    ).toMatchObject({
+      cover: "https://cdn.example.com/custom-cover.webp",
+      color: VIDEO_COLOR,
+    });
+  });
 });
 
 describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMetaData / resolveDirectMediaMetadata）", () => {
@@ -332,14 +414,17 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     const vodCard = JSON.parse(sent[0]);
     const vodEvent = JSON.parse(sent[1].slice(2));
     expect(vodCard.m).toBe(
-      "m__4=1>movie>example.com · HLS>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>2分钟 6秒",
+      `m__4=1>movie>example.com · HLS>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>2分钟 6秒`,
     );
+    expect(vodCard.mc).toBe(VIDEO_COLOR);
     expect(vodCard.m).not.toMatch(/\d+\.\d+秒/);
     expect(vodEvent).toMatchObject({
       n: "movie",
       r: "example.com · HLS",
       d: 126,
+      c: "s://r.iirose.com/i/26/12/2/14/0421-7C.jpg",
     });
+    expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 
     sent.length = 0;
     await InputPlatformAnalysis.Analysis(
@@ -349,14 +434,17 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     const liveCard = JSON.parse(sent[0]);
     const liveEvent = JSON.parse(sent[1].slice(2));
     expect(liveCard.m).toBe(
-      "m__4=1>channel>直播 · example.com>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>6小时",
+      `m__4=1>channel>直播 · example.com>${LIVE_COVER}>${LIVE_COLOR}>>1080>>6小时`,
     );
+    expect(liveCard.mc).toBe(LIVE_COLOR);
     expect(liveCard.m).not.toMatch(/\d+\.\d+秒/);
     expect(liveEvent).toMatchObject({
       n: "channel",
       r: "直播 · example.com",
       d: LIVE_STREAM_DEFAULT_DURATION,
+      c: "s://r.iirose.com/i/26/12/2/14/0424-GS.jpg",
     });
+    expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
   });
 
   it("自然前缀标题、index.m3u8 智能路径回溯、Master M3U8 NAME 与签名响应头直链全链路输出正确卡片与播放报文", async () => {
@@ -458,7 +546,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       vi.fn(),
     );
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=1>千与千寻>example.com · HLS>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>10秒",
+      `m__4=1>千与千寻>example.com · HLS>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>10秒`,
     );
     expect(JSON.parse(sent[1].slice(2))).toMatchObject({
       n: "千与千寻",
@@ -495,7 +583,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       vi.fn(),
     );
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=0>晴天>example.com · MP3>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>320",
+      `m__4=0>晴天>example.com · MP3>${AUDIO_COVER}>${AUDIO_COLOR}>320`,
     );
     expect(JSON.parse(sent[1].slice(2))).toMatchObject({
       n: "晴天",
@@ -683,20 +771,22 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       sock.send(card);
     });
 
-    // 1) 随机名 MP3：展示容器标题、歌手、192 码率，不改默认封面传输
+    // 1) 随机名 MP3：展示容器标题、歌手、192 码率，封面传输用音频默认封面（不传内嵌封面）
     await InputPlatformAnalysis.Analysis(
       "@https://cdn.example.com/a1b2c3d4e5f6a7b8.mp3",
       vi.fn(),
     );
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=0>夜曲>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>192",
+      `m__4=0>夜曲>周杰伦>${AUDIO_COVER}>${AUDIO_COLOR}>192`,
     );
+    expect(JSON.parse(sent[0]).mc).toBe(AUDIO_COLOR);
     expect(JSON.parse(sent[1].slice(2))).toMatchObject({
       n: "夜曲",
       r: "周杰伦",
       d: 215,
-      c: "s://r.iirose.com/i/26/3/6/4/5918-8B.png",
+      c: "s://r.iirose.com/i/26/12/2/14/0423-E0.jpg",
     });
+    expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 
     // 2) 随机名 MP4：video onerror -> duration=0，走 mvhd 时长兜底 185s (3分钟 5秒)
     sent.length = 0;
@@ -705,13 +795,16 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       vi.fn(),
     );
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=1>千与千寻>宫崎骏>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>>1080>>3分钟 5秒",
+      `m__4=1>千与千寻>宫崎骏>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>3分钟 5秒`,
     );
+    expect(JSON.parse(sent[0]).mc).toBe(VIDEO_COLOR);
     expect(JSON.parse(sent[1].slice(2))).toMatchObject({
       n: "千与千寻",
       r: "宫崎骏",
       d: 185,
+      c: "s://r.iirose.com/i/26/12/2/14/0421-7C.jpg",
     });
+    expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 
     // 3) 随机名 FLAC：STREAMINFO 兜底 200s 与 960 kbps + VORBIS_COMMENT 标题歌手
     sent.length = 0;
@@ -720,7 +813,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       vi.fn(),
     );
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=0>晴天>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>960",
+      `m__4=0>晴天>周杰伦>${AUDIO_COVER}>${AUDIO_COLOR}>960`,
     );
     expect(JSON.parse(sent[1].slice(2))).toMatchObject({
       n: "晴天",
@@ -735,7 +828,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       vi.fn(),
     );
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=0>稻香>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>320",
+      `m__4=0>稻香>周杰伦>${AUDIO_COVER}>${AUDIO_COLOR}>320`,
     );
     expect(JSON.parse(sent[1].slice(2))).toMatchObject({
       n: "稻香",
@@ -750,7 +843,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       vi.fn(),
     );
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=0>用户自定歌名>周杰伦>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>192",
+      `m__4=0>用户自定歌名>周杰伦>${AUDIO_COVER}>${AUDIO_COLOR}>192`,
     );
   });
 
@@ -806,7 +899,7 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     expect(showSpy).not.toHaveBeenCalled();
     expect(sent).toHaveLength(2);
     expect(JSON.parse(sent[0]).m).toBe(
-      "m__4=0>example.com · 音频直链>example.com · MP3>https://r.iirose.com/i/26/3/6/4/5918-8B.png>#1e88e5>320",
+      `m__4=0>example.com · 音频直链>example.com · MP3>${AUDIO_COVER}>${AUDIO_COLOR}>320`,
     );
 
     // 2) 直播流（isLive: true）与非容器格式（wav）零容器 Range 请求
@@ -835,6 +928,18 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     expect(zeroFetch).not.toHaveBeenCalled();
     expect(showSpy).not.toHaveBeenCalled();
     expect(sent).toHaveLength(4);
+    // 无限音频流形态仍是 music，但直播优先：直播封面与颜色；wav 是普通音频
+    expect(JSON.parse(sent[0]).m).toContain(`>${LIVE_COVER}>${LIVE_COLOR}>`);
+    expect(JSON.parse(sent[0]).mc).toBe(LIVE_COLOR);
+    expect(JSON.parse(sent[1].slice(2)).c).toBe(
+      "s://r.iirose.com/i/26/12/2/14/0424-GS.jpg",
+    );
+    expect(JSON.parse(sent[2]).m).toContain(`>${AUDIO_COVER}>${AUDIO_COLOR}>`);
+    expect(JSON.parse(sent[2]).mc).toBe(AUDIO_COLOR);
+    expect(JSON.parse(sent[3].slice(2)).c).toBe(
+      "s://r.iirose.com/i/26/12/2/14/0423-E0.jpg",
+    );
+    expect(sent.join("\n")).not.toMatch(LEGACY_DIRECT_DEFAULTS);
 
     // 3) 损坏二进制（随机垃圾字节）静默降级不弹错
     sent.length = 0;

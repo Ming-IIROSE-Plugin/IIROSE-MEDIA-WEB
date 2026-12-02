@@ -2,6 +2,11 @@ import { playBilibiliLink } from "../platforms/bilibiliLink";
 import { NetEasePlatform } from "../platforms/NetEasePlatform";
 import { probeContainerMetadata } from "../tools/containerMetadata";
 import {
+  DIRECT_MEDIA_CARD_COLORS,
+  DIRECT_MEDIA_DEFAULT_COVERS,
+  resolveDirectMediaCoverKind,
+} from "../tools/directMediaCovers";
+import {
   type DirectMediaContainerTags,
   resolveDirectMediaMetadata,
 } from "../tools/directMediaMetadata";
@@ -16,22 +21,24 @@ import { Media } from "../iirose_func/Socket/Media";
 import { Socket } from "../iirose_func/Socket";
 import { isPanelOpen } from "../listener/panelPresence";
 
-const DEFAULT_DIRECT_MEDIA_COVER =
-  "https://r.iirose.com/i/26/3/6/4/5918-8B.png";
-
 export interface DirectMediaAssemblyInput {
   extracted: ExtractedUrlInfo;
   resolvedUrl: string;
   probeResult: DirectMediaProbeResult;
   /** Entry 4 二进制容器标签覆写位（高于 M3U8 与响应头，低于用户输入） */
   containerTags?: DirectMediaContainerTags;
-  /** Entry 5/7 封面覆写位（未传时保持默认封面） */
+  /**
+   * 显式封面覆写，必须是稳定的 https:// 地址：它同时进卡片 `m` 和 `&1` 的 `c`，
+   * data:/blob: 会让侧栏头像与歌单破图。未传或空白时按视频 / 音频 / 直播取三态默认封面。
+   * Entry 7 只进聊天卡片的预览图不走这个字段。
+   */
   cover?: string;
 }
 
 export class InputPlatformAnalysis {
   /**
-   * 直链媒体数据统一组装入口（Entry 3 接入文本元数据，预留 Entry 4/5/7 交接位）
+   * 直链媒体数据统一组装入口：接入 Entry 3 文本元数据、Entry 4 容器标签、
+   * Entry 5 三态默认封面与卡片颜色，另收显式 https 封面覆写（`cover`）。
    * playbackUrl 进 url（可能带 #ext=.xxx），link 保留原始 URL。
    */
   public static buildDirectMediaData({
@@ -52,7 +59,12 @@ export class InputPlatformAnalysis {
       m3u8Text: probeResult.m3u8Text,
       containerTags,
     });
-    const resolvedCover = cover?.trim() || DEFAULT_DIRECT_MEDIA_COVER;
+    // 封面与卡片颜色是同一套美术，按同一个 kind 取值（isLive 优先于 type）
+    const kind = resolveDirectMediaCoverKind({
+      type,
+      isLive: probeResult.isLive,
+    });
+    const resolvedCover = cover?.trim() || DIRECT_MEDIA_DEFAULT_COVERS[kind];
     const probeDuration =
       typeof probeResult.duration === "number" &&
       Number.isFinite(probeResult.duration) &&
@@ -78,7 +90,7 @@ export class InputPlatformAnalysis {
       url: probeResult.playbackUrl || resolvedUrl,
       duration,
       bitRate: metadata.bitRate,
-      color: "#1e88e5",
+      color: DIRECT_MEDIA_CARD_COLORS[kind],
       origin: type === "video" ? "video" : null,
     };
   }
