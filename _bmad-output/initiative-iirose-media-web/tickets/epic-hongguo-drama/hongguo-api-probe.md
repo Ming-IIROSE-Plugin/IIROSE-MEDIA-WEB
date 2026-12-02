@@ -746,7 +746,7 @@ v1 的 [emul.py](/root/hg-data/emu/emul.py) 写死 `rela_off=0x1D60, rela_sz=0x6
 
 另外两个同时修掉的缺陷：
 
-- **JNI 函数表索引整体偏 1**：v1 的 `IDX` 把 `NewStringUTF` 记成 168，实际是 **167**（`jni.h` 的 231 个槽位 + 4 个 reserved；`RegisterNatives=215` 与库里 `0x6b8` 的调用一致，可以交叉校验）。即使 GOT 修好，JNI 语义也会错位。
+- **JNI 函数表索引中段偏 1**：v1 的 `IDX` 把 `NewStringUTF` 记成 168（实际 167）、`GetByteArrayElements` 记成 185（实际 184）；`RegisterNatives=215` 与库里 `0x6b8` 的调用一致，可作为锚点交叉校验。即使 GOT 修好，这几位也会让 JNI 语义错位。
 - **返回哨兵与空指针不可区分**：v1 把 `LR` 设成 0 当「返回」，任何 `br` 到 0 都被当成正常结束。v2 改用 `RETURN_ADDR=0x0FFF0000` 作为 `emu_start(until=...)` 的退出点，跳 0 会作为 `UC_ERR_FETCH_UNMAPPED` 报出来。
 
 ### 21.2 v2 载入器做了什么
