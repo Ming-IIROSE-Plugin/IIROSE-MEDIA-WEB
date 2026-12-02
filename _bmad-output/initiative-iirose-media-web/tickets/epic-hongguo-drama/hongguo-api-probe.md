@@ -583,3 +583,66 @@ tag 05 -> 0x18ab2c   （默认/catch-all，17 个 tag 共用）
 3. 得到 `tag → handler` 映射，直接给反汇编器写注释 / 建 CFG。
 
 下一步就是把这套流程跑遍全库的 `ldr Xd,[Xb,#imm]; ldr Xe,[Xd,Xi,lsl#3]` 站点，先得到全部展平 switch 的 handler 图，再从中定位 `op == 0x03000001`（GET 签名）那条处理链。
+
+## 17. 更正：控制流是运行期 XOR 解密的间接跳转（2026-12-02）
+
+顺着 §16 的 tag 15 handler（`0x1862c0`）往下看，161 条指针对照后发现：**§16 的跳表只是一层**，handler 内部还有一层运行期解密的间接跳转。
+
+### 17.1 现场
+
+`0x1862c0`（tag 15 入口）开头：
+
+```
+0x1862c0: ldr  x15, [sp, #0x30]      ; 取栈上指针
+0x186c4:  mov  w17, #0xb60
+0x1862c8: movk w17, #0x5ceb, lsl #16 ; w17 = 0x5ceb0b60（本块密钥）
+0x1862cc: str  x16, [x15]
+0x1862d0: ldr  w15, [x16, #4]!       ; 读下一个字，x16 += 4
+0x1862d4: str  x16, [x28]
+0x1862d8: eor  w15, w15, w17         ; 解密
+0x1862dc: str  w15, [x16]            ; **写回**（自修改）
+0x1862e0: ldr  x15, [sp, #0x10]
+0x1862e8: ldr  x15, [x15]            ; 目标地址从内存取
+0x1862ec: sub  x15, x15, x16         ; 去 canary
+0x1862f0: br   x15
+```
+
+后面 `0x1862f4` 起又是一段同样的 `orn/and/add/orr/eor` 常量链 + `ldr x15,[x15]; sub; br x15`。
+
+### 17.2 含义
+
+- 每个基本块结束都不是普通分支，而是：**从内存读一个值 → 减 canary → `br`**；有些块还会先用内联常量 XOR 解密并写回（自修改）。
+- 所以「展平 switch」只是外层；真正的 CFG 被拆成**运行期解密的块指针**，静态看不到稳定边。
+- §16 的 64 项跳表仍然有效（它是 tag 分派那一层，靠重定位就能还原），但**不足以**还原函数内的 CFG。
+
+### 17.3 结论与路线
+
+- 纯静态去平坦化在这套混淆上不可行：每个块的出边是加密值，密钥内联在各自块里，且写回内存；
+- 可行路线换成**执行驱动**：把 `libmetasec_ml.so` 用 Unicorn 加载到它的 vaddr，从 `0x188f58`（native `a`）开始单步，桩掉 libc/JNI 依赖，喂合成参数，直接记录真实执行轨迹与 `br` 落点。
+  - 好处：完全不碰设备、不触发 MetaSec 反调试，也不依赖 §14.6 那个会被检出的 frida 附着；
+  - 代价：需要给 `malloc/memcpy/__stack_chk_fail/pthread_*` 等约 40 个 PLT 目标写桩，并把 `ctx`（第 3 参）伪造出来。
+
+下一步就是搭这个 Unicorn 轨迹器，先跑通「同一个 URL 两次 → 轨迹一致」，再往上接真实签名对比。
+
+## 18. Unicorn 载入器跑通（2026-12-02）
+
+`/root/hg-data/emu/emul.py`：把 `libmetasec_ml.so` 按链接期 vaddr（base=0）映射进 unicorn，应用重定位，PLT/外部符号指向桩页，独立栈 + scratch 段，可直接调用库内函数。
+
+### 18.1 已验证
+
+1. **映射与重定位**：3 个 PT_LOAD 段映射到 `0x0–0x468000`；16,891 条 `R_AARCH64_RELATIVE` 就地写入，108 条其它重定位指向桩页。
+2. **函数级调用**：调 `sub_17D5A4(src, dst, key)`（§13.2 的 XOR 解密器），输出与手算逐字节一致（`02de2410…15000000`，在 key 的 0 字节处正确截断）。
+3. **构造函数**：`.init_array` 的 16 个 ctor（`0x188a90 … 0x3bb494`）全部执行完毕，无异常；libc/pthread/`__cxa_atexit` 走桩。
+4. **静态值自洽**：ctor 跑完后 `*(0x3ecc00) = 0x13a7218`，减去 §16 的 salt `0xfe1ad8` 恰好得 **`0x3c5740`**（§16 的跳表址）；`*(0x3c5740) = 0x1b8ff1 = 0x18822c + 0x30dc5`，与重定位表推出的 handler 完全对上。
+
+⇒ 也就是说，§16 那套「指针 + salt → 表址 → handler」**在模拟器里可以完整复现**，不用真机。
+
+### 18.2 当前卡点
+
+直接调 `0x17dafc` 会在 `0x17db80` 的 `str xzr,[x12]` 崩掉：该函数把 `x30`（LR）当帧基址用（`sub x12, x30, #0x118`），必须由真实调用者（`0x188f58`）带着自己的大栈帧进入。而 `0x188f58` 是 JNI 入口，参数是 `jstring` / `jobject`，需要一层 **JNI shim**：
+
+- `JNIEnv` = 指向函数表的指针；给 240 个槽位各分配一个 `ret` 桩，执行到桩时按槽位下标在 Python 里实现语义；
+- 至少要实现 `GetStringUTFChars` / `ReleaseStringUTFChars` / `GetArrayLength` / `GetByteArrayElements` / `GetByteArrayRegion` / `NewStringUTF` 这 6 个，其余先返回 0；
+- 然后以 `op = 0x03000001`（GET 签名）从 `0x188f58` 起跑，记录轨迹与 `br` 落点。
+
+下一步就是写这层 shim。
