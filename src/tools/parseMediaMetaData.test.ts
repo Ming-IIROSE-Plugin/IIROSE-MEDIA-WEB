@@ -227,6 +227,70 @@ describe("ParseMediaMetaData", () => {
     });
   });
 
+  it("代理跟随了跳转：主列表里的相对子列表按 X-Final-Url 解析", async () => {
+    const target = "https://short.example.com/go/abc123";
+    const master =
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow/index.m3u8";
+    const media =
+      "#EXTM3U\n#EXTINF:8.5,\na.ts\n#EXTINF:8.5,\nb.ts\n#EXT-X-ENDLIST";
+    const fetchMock = vi.fn(async (input: string) => {
+      if (input === target) throw new TypeError("Failed to fetch");
+      if (input.startsWith(SendFetch.cncors)) {
+        return textResponse(master, 200, undefined, {
+          "X-Final-Url": "https://cdn.example.net/vod/master.m3u8",
+        });
+      }
+      if (input === "https://cdn.example.net/vod/low/index.m3u8") {
+        return textResponse(media);
+      }
+      return textResponse("not found", 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await ParseMediaMetaData.probeM3U8(target);
+
+    expect(res.duration).toBe(17);
+    expect(res.isLive).toBe(false);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      target,
+      `${SendFetch.cncors}${encodeURIComponent(target)}&maxBytes=${1024 * 1024}`,
+      "https://cdn.example.net/vod/low/index.m3u8",
+    ]);
+  });
+
+  it("代理没回 X-Final-Url（或不是 http(s) 地址）时，相对子列表照旧按原地址解析", async () => {
+    const target = "https://short.example.com/go/abc123";
+    const master =
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow/index.m3u8";
+    const media = "#EXTM3U\n#EXTINF:6,\na.ts\n#EXT-X-ENDLIST";
+
+    const headerCases: Record<string, string>[] = [
+      {},
+      { "X-Final-Url": "ftp://cdn.example.net/vod/master.m3u8" },
+      { "X-Final-Url": "not a url" },
+    ];
+    for (const headers of headerCases) {
+      const fetchMock = vi.fn(async (input: string) => {
+        if (input === target) throw new TypeError("Failed to fetch");
+        if (input.startsWith(SendFetch.cncors)) {
+          return textResponse(master, 200, undefined, headers);
+        }
+        if (input === "https://short.example.com/go/low/index.m3u8") {
+          return textResponse(media);
+        }
+        return textResponse("not found", 404);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await ParseMediaMetaData.probeM3U8(target);
+
+      expect(res.duration, JSON.stringify(headers)).toBe(6);
+      expect(fetchMock.mock.calls[2][0], JSON.stringify(headers)).toBe(
+        "https://short.example.com/go/low/index.m3u8",
+      );
+    }
+  });
+
   it("M3U8 明确返回 404/410 时透出 httpStatus 且不走无效代理重试", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(textResponse("gone", 404));
     vi.stubGlobal("fetch", fetchMock);

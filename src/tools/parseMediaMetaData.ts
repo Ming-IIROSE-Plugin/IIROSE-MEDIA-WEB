@@ -160,10 +160,21 @@ export class ParseMediaMetaData {
           return { ok: false };
         }
         const text = await proxyRes.text();
+        // 代理跟随了跳转时，相对路径按它回的最终地址（X-Final-Url）解析；没有这个头或不是 http(s) 就按原地址
+        const finalUrl = proxyRes.headers?.get?.("x-final-url");
+        let baseUrl = url;
+        try {
+          const parsed = finalUrl ? new URL(finalUrl) : undefined;
+          if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
+            baseUrl = parsed.href;
+          }
+        } catch {
+          // 不是合法地址：当作没有这个头
+        }
         return {
           ok: true,
           text,
-          baseUrl: url,
+          baseUrl,
         };
       }
       return { ok: false, status: proxyRes.status };

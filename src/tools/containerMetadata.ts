@@ -2082,6 +2082,8 @@ interface RangeFetchResult {
   isCompleteFile: boolean;
   rangeStart?: number;
   transport: "direct" | "proxy";
+  /** 跟随跳转后的最终地址（直连取 res.url，代理取 X-Final-Url）；拿不到时续读、尾读用原地址 */
+  finalUrl?: string;
 }
 
 function parsePositiveInt(raw: string | null | undefined): number | undefined {
@@ -2353,16 +2355,32 @@ async function fetchSingleRange(params: {
       return { stopFallback: signal.aborted };
     }
 
+    // 最终地址：直连是浏览器跟随跳转后的 res.url，代理是它回的 X-Final-Url；不是 http(s) 就当没有
+    const finalSource =
+      transport === "proxy" ? res.headers?.get?.("x-final-url") : res.url;
+    let finalUrl: string | undefined;
+    try {
+      const parsed = finalSource ? new URL(finalSource) : undefined;
+      if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
+        finalUrl = parsed.href;
+      }
+    } catch {
+      // 不是合法地址：续读、尾读仍用原地址
+    }
+
     return {
-      result: buildRangeResult(
-        res,
-        read.bytes,
-        read.reachedEof,
-        maxBytes,
-        transport,
-        !requirePartial,
-        hintContentLength,
-      ),
+      result: {
+        ...buildRangeResult(
+          res,
+          read.bytes,
+          read.reachedEof,
+          maxBytes,
+          transport,
+          !requirePartial,
+          hintContentLength,
+        ),
+        finalUrl,
+      },
     };
   };
 
@@ -2449,7 +2467,7 @@ export async function probeContainerMetadata(
             ? `bytes=${Math.max(0, head.totalSize - ID3V1_TAIL_BYTES)}-${head.totalSize - 1}`
             : `bytes=-${ID3V1_TAIL_BYTES}`;
         const tail = await fetchSingleRange({
-          url,
+          url: head.finalUrl ?? url,
           rangeHeader: tailRangeHeader,
           maxBytes: ID3V1_TAIL_BYTES,
           signal: controller.signal,
@@ -2494,7 +2512,7 @@ export async function probeContainerMetadata(
         const remain = headScan.moovEnd - head.bytes.byteLength;
         if (remain > 0 && remain <= CONTAINER_TAIL_MAX_BYTES) {
           const cont = await fetchSingleRange({
-            url,
+            url: head.finalUrl ?? url,
             rangeHeader: `bytes=${head.bytes.byteLength}-${headScan.moovEnd - 1}`,
             maxBytes: remain,
             signal: controller.signal,
@@ -2527,7 +2545,7 @@ export async function probeContainerMetadata(
           const tailMaxBytes = tailEnd - tailStart;
           if (tailMaxBytes > 0) {
             const cont = await fetchSingleRange({
-              url,
+              url: head.finalUrl ?? url,
               rangeHeader: `bytes=${tailStart}-${tailEnd - 1}`,
               maxBytes: Math.min(tailMaxBytes, CONTAINER_TAIL_MAX_BYTES),
               signal: controller.signal,
@@ -2587,7 +2605,7 @@ export async function probeContainerMetadata(
 
         if (tailRangeHeader && tailMaxBytes > 0) {
           const tail = await fetchSingleRange({
-            url,
+            url: head.finalUrl ?? url,
             rangeHeader: tailRangeHeader,
             maxBytes: Math.min(tailMaxBytes, CONTAINER_TAIL_MAX_BYTES),
             signal: controller.signal,

@@ -785,6 +785,18 @@ export class UrlExtractor {
       const cors = this.getCorsUrl();
       const targetUrl = buildCorsProxyUrl(url, cors, 65536);
       const res = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
+      // 代理自己跟随跳转时用 X-Final-Url 告诉最终地址：最终那一跳回什么状态码都取它。
+      // 跟随后响应体是最终页面，第一个链接不是目标，所以有这个头就不再看响应体
+      const finalUrl = res.headers?.get?.("x-final-url");
+      try {
+        const parsed = finalUrl ? new URL(finalUrl) : undefined;
+        if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
+          res.body?.cancel?.().catch(() => {});
+          return parsed.href;
+        }
+      } catch {
+        // 不是合法地址：当作没有这个头，走下面的旧逻辑
+      }
       const html = await res.text();
       // 腾讯云反代 302 时返回的响应体格式为 <a href="目标长链">Found</a>
       const hrefMatch = html.match(/<a\s+href="([^"]+)">/i);

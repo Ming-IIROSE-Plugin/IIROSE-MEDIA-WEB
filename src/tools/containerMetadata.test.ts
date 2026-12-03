@@ -315,6 +315,7 @@ function makeStreamResponse(
   status: number,
   chunks: Uint8Array[],
   headers: Record<string, string> = {},
+  url?: string,
 ): { response: Response; cancelSpy: ReturnType<typeof vi.fn>; pulls: { count: number } } {
   const cancelSpy = vi.fn(async () => {});
   const pulls = { count: 0 };
@@ -342,6 +343,7 @@ function makeStreamResponse(
   const response = {
     ok: status >= 200 && status < 300,
     status,
+    url,
     headers: {
       get: (k: string) => lowerHeaders[k.toLowerCase()] ?? null,
     },
@@ -1021,6 +1023,115 @@ describe("probeContainerMetadata 受控 Range 拉取、截断、回退与尾读�
       album: "Tail Album",
       bitRate: 128,
     });
+  });
+
+  it("代理回了 X-Final-Url：尾读经代理请求最终地址；头不是 http(s) 地址时仍请求原地址", async () => {
+    const original = "https://short.example.com/dl/abc123";
+    const finalUrl = "https://cdn2.example.com/real/song.mp3";
+    const proxy = "https://scf.example.com/proxy?url=";
+    const totalSize = 4_000_000;
+    const headBytes = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    headBytes.set(makeMpeg1L3Frame(128, 44100), 0);
+    headBytes.set(makeMpeg1L3Frame(128, 44100), 417);
+    const tailId3v1 = makeId3v1("Final Track", "Final Artist");
+
+    for (const [header, expectedTailTarget] of [
+      [finalUrl, finalUrl],
+      ["javascript:alert(1)", original],
+    ] as const) {
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError("Failed to fetch")) // 直连被拦
+        .mockResolvedValueOnce(
+          makeStreamResponse(206, [headBytes], {
+            "Content-Range": `bytes 0-${CONTAINER_HEAD_MAX_BYTES - 1}/${totalSize}`,
+            "X-Final-Url": header,
+          }).response,
+        )
+        .mockResolvedValueOnce(
+          makeStreamResponse(206, [tailId3v1], {
+            "Content-Range": `bytes ${totalSize - ID3V1_TAIL_BYTES}-${totalSize - 1}/${totalSize}`,
+          }).response,
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const tags = await probeContainerMetadata(original, {
+        format: "audio",
+        contentType: "audio/mpeg",
+        corsProxy: proxy,
+      });
+
+      expect(fetchMock, header).toHaveBeenCalledTimes(3);
+      // 头读仍按原地址（格式判断、首次请求都不动）
+      expect(fetchMock.mock.calls[1][0], header).toBe(
+        `${proxy}${encodeURIComponent(original)}&maxBytes=${CONTAINER_HEAD_MAX_BYTES}`,
+      );
+      expect(fetchMock.mock.calls[2][0], header).toBe(
+        `${proxy}${encodeURIComponent(expectedTailTarget)}&maxBytes=${ID3V1_TAIL_BYTES}`,
+      );
+      expect(tags, header).toMatchObject({
+        title: "Final Track",
+        artist: "Final Artist",
+      });
+    }
+  });
+
+  it("直连跟随了跳转：moov 在尾的 MP4 尾读直接请求 res.url（最终地址）", async () => {
+    const original = "https://short.example.com/v/xyz789";
+    const finalUrl = "https://cdn2.example.com/real/movie.mp4";
+    const ftyp = isoBox("ftyp", ascii("isom"), u32be(0), ascii("isommp42"));
+    const mdatPayloadSize = 5_000_000;
+    const moov = isoBox(
+      "moov",
+      makeMvhdBox(61, 1000, 0),
+      isoBox(
+        "udta",
+        isoBox(
+          "meta",
+          new Uint8Array([0, 0, 0, 0]),
+          isoBox("hdlr", new Uint8Array(12)),
+          isoBox("ilst", makeIlstTextAtom("©nam", "跳转后的片名")),
+        ),
+      ),
+    );
+    const moovOffset = ftyp.byteLength + 16 + mdatPayloadSize;
+    const totalSize = moovOffset + moov.byteLength;
+    const headBuf = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    headBuf.set(ftyp, 0);
+    headBuf.set(isoLargeBox("mdat", mdatPayloadSize), ftyp.byteLength);
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeStreamResponse(
+          206,
+          [headBuf],
+          {
+            "Content-Range": `bytes 0-${CONTAINER_HEAD_MAX_BYTES - 1}/${totalSize}`,
+          },
+          finalUrl,
+        ).response,
+      )
+      .mockResolvedValueOnce(
+        makeStreamResponse(206, [moov], {
+          "Content-Range": `bytes ${moovOffset}-${totalSize - 1}/${totalSize}`,
+        }).response,
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tags = await probeContainerMetadata(original, {
+      format: "video",
+      contentType: "video/mp4",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe(original);
+    expect(fetchMock.mock.calls[1][0]).toBe(finalUrl);
+    expect((fetchMock.mock.calls[1][1] as RequestInit).headers).toEqual({
+      Range: `bytes=${moovOffset}-${totalSize - 1}`,
+    });
+    expect(tags?.title).toBe("跳转后的片名");
+    expect(tags?.duration).toBeCloseTo(61, 1);
   });
 
   it("非 faststart MP4/M4A（moov 在尾）补读 ≤64 KiB 尾部 Range 并解析 mvhd 与 ilst", async () => {

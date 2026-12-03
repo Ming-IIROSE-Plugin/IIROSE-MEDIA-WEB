@@ -26,9 +26,15 @@ python3 scripts/deploy_function_package.py --name Cors-Anywhere --region ap-guan
 
 #### 代码包只放实际用到的文件
 
-`cloud/cors-anywhere/` 只有 `app.js` + `scf_bootstrap`（可执行位保留）+ 最小 `package.json`；`app.js` 只用 `node:http` / `node:https` / `node:url`，不要再往包里放 `node_modules`（以前带着 8.2 MB 无用依赖，冷启动明显更慢）。打包时时间戳固定，同样的源码打出同样的字节（`verify_package` 会逐文件比对回读结果）。
+`cloud/cors-anywhere/` 只有 `app.js` + `scf_bootstrap`（可执行位保留）+ 最小 `package.json`；`app.js` 只用 `node:http` / `node:https` / `node:url` / `node:dns` / `node:net`，不要再往包里放 `node_modules`（以前带着 8.2 MB 无用依赖，冷启动明显更慢）。打包时时间戳固定，同样的源码打出同样的字节（`verify_package` 会逐文件比对回读结果）。
 
-代理的三条约束：上游证书必须校验（不设 `rejectUnauthorized: false`）；上游 `set-cookie` 只放在 `X-Proxy-Set-Cookie` 里、不原样透传（否则会往代理域名种 cookie）；上游请求 20 秒超时。
+代理的约束：
+
+- **证书校验**：上游证书必须校验（不设 `rejectUnauthorized: false`）。
+- **`set-cookie` 隔离**：上游 `set-cookie` 只放在 `X-Proxy-Set-Cookie` 里、不原样透传（否则会往代理域名种 cookie）。
+- **跟随跳转与 `X-Final-Url`**：GET / HEAD 由代理自己跟随 301 / 302 / 303 / 307 / 308，最多 5 跳，返回最终那一跳（`X-Proxy-Content-Length`、`maxBytes` 与 200 截断、`X-Proxy-Set-Cookie` 都按它），并用 `X-Final-Url` 写明最终地址（没有跳转时就是请求地址，`Access-Control-Expose-Headers` 里只多这一项）。第 6 次跳转、成环、`Location` 不是 http(s) 或解析不了时回 502，不把 `Location` 交给浏览器；POST 不跟随，3xx 照旧交回。跳到另一个源（协议、主机、端口任一不同）起不再带 `cookie` 参数给的 Cookie 和 Authorization，跳回原来的源也不带。
+- **只连公网**：任何方法的起点和每一跳都先查实际要连的地址——IP 字面量（含十进制、十六进制、IPv4 映射等写法）直接查，域名查连接用的那次解析结果（解析出多个地址时有一个在范围内就整条拒掉）——命中回 403、不连接，查不了也当拦截。范围见 `_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md` §4.3（含腾讯云元数据 `169.254.0.23`）。部署的函数没有放行内网的开关（环境变量、请求参数都没有）；单测要连本机上游，只能在测试代码里经 `createRequestHandler` 注入放行。
+- **时限**：从发出第一跳到收到最终那一跳的响应头合计 20 秒（B 站 412 换 UA 重放也算在内），到点回 504；响应体另按每跳 20 秒无数据超时。
 
 #### 已知风控现象（未登录时）
 
@@ -43,7 +49,7 @@ B 站 `x/web-interface/view`（点播取详情）在**未登录 + 浏览器 UA**
 
 但**不能统一改 UA**：搜索接口反过来——curl UA 会拿到 `v_voucher`（风控挑战，`code: 0` 但没有结果），只有浏览器 UA 正常。两个接口的偏好相反。
 
-代理的最终做法：**只在真的吃到 412 时，用 `curl/8.14.1` 重放一次**（仅 GET、仅 bilibili 域名）。未受影响的请求（含带 cookie 的登录态）保持浏览器 UA，因此不存在「登录前后 UA 跳变」的问题。
+代理的最终做法：**只在真的吃到 412 时，用 `curl/8.14.1` 重放一次**（仅 GET、仅 bilibili 域名；有跳转时从原地址重走整条链）。未受影响的请求（含带 cookie 的登录态）保持浏览器 UA，因此不存在「登录前后 UA 跳变」的问题。
 
 实测：浏览器 UA 下 `view` 经重试返回 200、`search` 不触发重试直接返回结果；真机 B 站点播（详情 + 取播放地址 + 发卡片）走通。
 

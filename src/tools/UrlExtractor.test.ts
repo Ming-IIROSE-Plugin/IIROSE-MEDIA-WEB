@@ -257,6 +257,74 @@ describe("UrlExtractor", () => {
         shortUrl,
       );
     });
+
+    it("经代理解析短链：有 X-Final-Url 就取它，200 体里误导的 <a href> 不看", async () => {
+      const shortUrl = "https://163cn.tv/abc123";
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        mockResponse(
+          200,
+          {
+            "X-Final-Url": "https://y.music.163.com/m/song?id=186016&uct2=x",
+          },
+          '<html><a href="https://music.163.com/download">下载客户端</a></html>',
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(UrlExtractor.resolveShortUrl(shortUrl)).resolves.toBe(
+        "https://y.music.163.com/m/song?id=186016&uct2=x",
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0][0])).toBe(
+        `${SendFetch.cncors}${encodeURIComponent(shortUrl)}&maxBytes=65536`,
+      );
+    });
+
+    it("最终那一跳回 404 也取 X-Final-Url", async () => {
+      const shortUrl = "https://b23.tv/xyz789";
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(mockResponse(502)) // b23.wtf 不可用
+        .mockResolvedValueOnce(
+          mockResponse(
+            404,
+            { "X-Final-Url": "https://www.bilibili.com/video/BV1GJ411x7h7" },
+            '<a href="https://www.bilibili.com/">首页</a>',
+          ),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(UrlExtractor.resolveShortUrl(shortUrl)).resolves.toBe(
+        "https://www.bilibili.com/video/BV1GJ411x7h7",
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("代理没回 X-Final-Url（或不是 http(s) 地址）时照旧从 <a href> 取", async () => {
+      const headerCases: Record<string, string>[] = [
+        {},
+        { "X-Final-Url": "javascript:alert(1)" },
+      ];
+      for (const headers of headerCases) {
+        vi.stubGlobal(
+          "fetch",
+          vi
+            .fn()
+            .mockResolvedValueOnce(
+              mockResponse(
+                200,
+                headers,
+                '<a href="https://music.163.com/song?id=1&amp;userid=2">Found</a>',
+              ),
+            ),
+        );
+
+        await expect(
+          UrlExtractor.resolveShortUrl("https://163cn.tv/old123"),
+          JSON.stringify(headers),
+        ).resolves.toBe("https://music.163.com/song?id=1&userid=2");
+      }
+    });
   });
 
   describe("格式矩阵与 #ext=.xxx 尾缀", () => {
