@@ -1696,3 +1696,29 @@ base=0x100fcc20 off=0xdb0  val=0x23 mem=0x23 ok
 
 已解：`17 59 20 55 40 48 24 15 4 16`。
 待解：`26 52`。
+
+## 46. VM 提升：opcode 26（按 8 字节写内存）（2026-12-03）
+
+handler `0x1864b4`：
+
+```
+x17 = reg[slot_base]
+x14 = reg[slot_src]
+x15 = sxth(imm16)
+str x14, [x17, x15]              ; 写 8 字节
+```
+
+实测（写完点 `0x186554`，读内存比对）：
+
+```
+base=0x100fe6a0 off=0xff8 val=0xfff0000  mem=0xfff0000  ok
+base=0x100fe6a0 off=0xff0 val=0x2978c4   mem=0x2978c4   ok
+base=0x100fe6a0 off=0xfe8 val=0x50001900 mem=0x50001900 ok
+```
+
+⇒ **op26 = *(uint64*)(reg[base] + sxth(imm16)) = reg[src]**，写 8 字节。
+
+### 进度
+
+已解：`17 59 20 55 40 48 24 15 4 16 26`。
+待解：`52`（最后一个）。
