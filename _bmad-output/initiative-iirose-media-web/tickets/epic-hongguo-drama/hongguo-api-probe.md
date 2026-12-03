@@ -1615,3 +1615,31 @@ slot_dst = ((w>>21)&0x10) | ((w>>27)&0xf)
 
 已解：`17 59 20 55 40 48 24`。
 待解：`15 4 16 26 52`。
+
+## 43. VM 提升：opcode 15（加有符号偏移，算地址）（2026-12-03）
+
+handler `0x1832c0`：
+
+```
+x2 = reg[slot_src]
+x1 = x2 + sxth(imm16)
+reg[slot_dst] = x1
+```
+
+字段：`slot_src = (w>>27)&0x1f`、`slot_dst = (w>>17)&0x1f`。
+
+实测偏移都是指针算术量级：
+
+```
+src=0x100ff6a0 dst=29 off=-4096
+src=0x100fe6a0 dst=19 off=3944
+src=0x100fe6a0 dst=5  off=2064
+src=0x0        dst=9  off=0
+```
+
+⇒ **op15 = reg[dst] = reg[src] + sxth(imm16)**，用来算地址/指针。
+
+### 进度
+
+已解：`17 59 20 55 40 48 24 15`。
+待解：`4 16 26 52`。
