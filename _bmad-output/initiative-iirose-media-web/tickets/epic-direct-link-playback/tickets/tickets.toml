@@ -1,5 +1,5 @@
-# epic-direct-link-playback 拆分表（按构建顺序，7 个条目；2026-11-25 基于 13.1 Spike §5.3 决策 A 重切，保留全部既有 id）
-# Entry 1（Spike）已完成实测；Entry 2 为曳光弹；2 → 3 → 4 → 5 → 7 单车道串行避免直链管线冲突；Entry 6（Refactor sweep）始终收尾。
+# epic-direct-link-playback 拆分表（按构建顺序，9 个条目；2026-11-25 基于 13.1 Spike §5.3 决策 A 重切；2026-12-03 按 epic 全量审查的维护者决定新增 Entry 8、9；保留全部既有 id）
+# Entry 1（Spike）已完成实测；Entry 2 为曳光弹；2 → 3 → 4 → 5 → 8 → 9 → 7 单车道串行避免直链管线冲突；Entry 6（Refactor sweep）始终收尾。
 
 [[entry]]
 id = 1
@@ -58,13 +58,38 @@ hitl = true
 risk = "low"
 
 [[entry]]
+id = 8
+type = "story"
+title = "CORS 代理跟随跳转并拦截内网地址"
+description = "先跳转再给文件的无扩展名直链（网盘、下载端点、签名 CDN）经代理也能被识别和起播，代理也不再能被借去访问内网或云厂商元数据地址。转发函数对 GET / HEAD 最多跟随 5 跳、逐跳按 DNS 解析结果拦截内网与保留地址并告诉前端最终地址，前端据此解析播放列表相对路径、做容器探测，并交给 Entry 9 判定跨域；改完手动部署广州、香港两节点。"
+verify = "部署后对两个节点分别请求：指向内网、回环、云厂商元数据地址的链接（直接给出或经 302 跳过去）都被拒绝；302 跳到媒体文件的链接拿到最终内容和最终地址，带 cookie 参数的请求跳到别的主机时不再带上 Cookie；既有 OPTIONS 204、X-Proxy-Content-Length、200 截断行为不变，Expose-Headers 只多出最终地址头。在真站媒体分享房 @ 点播一个先 302 跳转的无扩展名直链能正常起播，b23.tv 与 163cn.tv 短链解析无回归。"
+covers = ["R4"]
+after = [2, 5]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 9
+type = "story"
+title = "房间里播不了的直链不再发出：无跨域 HLS / FLV 与 404 / 410 死链"
+description = "源站未开放跨域的 HLS / FLV（直连被拦而代理读得到，按 Entry 8 给出的最终地址判定）与探测已拿到 404 / 410 的带扩展名直链（含 Entry 4 容器探测拿到的状态码）不再发卡片和 `&1`，改为提示点播者原因，401 / 403 照常发出。发出去的 HLS 播放列表因此都已确认开放跨域，Entry 7 抽帧时沿用这一判定（分片仍可能不开跨域，Entry 7 保留静默回退）。"
+verify = "在真站媒体分享房 @ 点播无 CORS 的 m3u8、无 CORS 的 FLV、返回 404 与 410 的 mp3 / mp4：聊天区不出卡片也不出原文、socket 不发 &1，点播者看到「源站未开放跨域，房间里播不了」或「直链已失效（404）」/「直链已失效（410）」提示；有 CORS 的 m3u8 / FLV 与返回 401 / 403 的链接照常发出；单测从探测结果一路断言到提示文案。"
+covers = ["R3", "R4"]
+after = [5, 8]
+hitl = false
+risk = "medium"
+references = ["design — _bmad-output/initiative-iirose-media-web/ux-media-desk/DESIGN.md (components: notice)", "design — _bmad-output/initiative-iirose-media-web/ux-media-desk/EXPERIENCE.md#voice-and-tone", "design — _bmad-output/initiative-iirose-media-web/ux-media-desk/EXPERIENCE.md#component-patterns"]
+refine = true
+
+[[entry]]
 id = 7
 type = "story"
 title = "聊天卡片真预览图与音频内嵌封面提取（≤ 10 KiB WebP DataURL）"
-description = "消费 Entry 2 交接的探测与共享超时预算、Entry 3 的点播组装点、Entry 4 预留的容器内嵌封面字节钩子与 Entry 5 的三态默认 HTTPS 封面兜底，实现双封面分流组装：对带内嵌封面的音频直链（MP3/M4A/FLAC）与允许跨域访问的视频直链（MP4/WebM/HLS，视频抽非黑帧并受独立短超时预算保护，不对无跨域头视频走代理抽帧），将预览图按配套文档阶梯压缩为传输长度 ≤ 10 KiB 的 WebP DataURL 仅写入房间聊天卡片，播放报文与歌单封面始终保持 Entry 5 的三态默认 HTTPS 封面以防破图；提取失败、无跨域头或超限时聊天卡片静默回退至默认 HTTPS 封面，不阻塞点播。"
+description = "消费 Entry 2 交接的探测与共享超时预算、Entry 3 的点播组装点、Entry 4 预留的容器内嵌封面字节钩子与 Entry 5 的三态默认 HTTPS 封面兜底，实现双封面分流组装：对带内嵌封面的音频直链（MP3/M4A/FLAC）与允许跨域访问的视频直链（MP4/WebM/HLS，视频抽非黑帧并受独立短超时预算保护，不对无跨域头视频走代理抽帧），将预览图按配套文档阶梯压缩为传输长度 ≤ 10 KiB 的 WebP DataURL 仅写入房间聊天卡片，播放报文与歌单封面始终保持 Entry 5 的三态默认 HTTPS 封面以防破图；提取失败、无跨域头或超限时聊天卡片静默回退至默认 HTTPS 封面，不阻塞点播；HLS 是否开放跨域沿用 Entry 9 的判定。"
 verify = "在真站分别 @ 点播带内嵌封面的 MP3/M4A/FLAC 音频直链、允许跨域的 MP4/HLS 视频直链以及无封面或无跨域头的视频直链：前两者聊天卡片在当次与整页重载后均正常展示真实预览图、侧栏播放头像与底部条展示三态默认 HTTPS 封面无破图；后者卡片与播放头像均平稳回退默认 HTTPS 封面且点播不卡顿。"
 covers = ["R7"]
-after = [5]
+after = [5, 9]
 hitl = false
 risk = "medium"
 
@@ -72,9 +97,9 @@ risk = "medium"
 id = 6
 type = "story"
 title = "Refactor sweep"
-description = "汇总清理 Entry 1–5 与 Entry 7 计划与审查中延后的代码整理、边界测试补漏与文档对齐项（纯清理，不新增功能范围）。"
+description = "汇总清理 Entry 1–5、7、8、9 计划与审查中延后的代码整理、边界测试补漏与文档对齐项（纯清理，不新增功能范围）。"
 verify = "本 epic 延后清理清单全部关闭，验证测试与构建全绿通过且真站视频、音频与直播直链点播回归无异常。"
 covers = []
-after = [1, 2, 3, 4, 5, 7]
+after = [1, 2, 3, 4, 5, 8, 9, 7]
 hitl = false
 risk = "low"
