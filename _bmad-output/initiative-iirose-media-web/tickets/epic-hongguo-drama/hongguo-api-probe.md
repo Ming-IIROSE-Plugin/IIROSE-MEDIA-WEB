@@ -1670,3 +1670,29 @@ dst=6 shift=0 width-1=31 res=0x0 / 0x1 / 0x2 / 0x3
 
 已解：`17 59 20 55 40 48 24 15 4`。
 待解：`16 26 52`。
+
+## 45. VM 提升：opcode 16（按字节写内存）（2026-12-03）
+
+handler `0x187564`：
+
+```
+w14 = reg32[slot_src]            ; ldr w14,[x4,src<<3]，取低 32 位
+x1  = reg[slot_base]
+x16 = sxth(imm16)
+strb w14, [x1, x16]              ; 写一个字节
+```
+
+实测（写完点 `0x187658`，直接读内存比对）：
+
+```
+base=0x100fcc20 off=0x1258 val=0x1  mem=0x1  ok
+base=0x100fcc20 off=0xdb0  val=0x2f mem=0x2f ok
+base=0x100fcc20 off=0xdb0  val=0x23 mem=0x23 ok
+```
+
+⇒ **op16 = *(uint8*)(reg[base] + sxth(imm16)) = (uint8)reg[src]**，写字节。
+
+### 进度
+
+已解：`17 59 20 55 40 48 24 15 4 16`。
+待解：`26 52`。
