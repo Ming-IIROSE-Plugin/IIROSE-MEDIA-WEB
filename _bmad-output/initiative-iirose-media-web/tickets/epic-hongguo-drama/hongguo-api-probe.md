@@ -1643,3 +1643,30 @@ src=0x0        dst=9  off=0
 
 已解：`17 59 20 55 40 48 24 15`。
 待解：`4 16 26 52`。
+
+## 44. VM 提升：opcode 4（取位段）（2026-12-03）
+
+handler `0x181f48`（tag 4）的主路径：
+
+```
+x17  = reg[slot_src]
+x1   = x17 >> shift
+mask = (~0) << (width)          ; x16 = -1 << (widthm1+1)
+x16  = x1 & ~mask
+if (widthm1 == 0x3f) x16 = x17  ; 整 64 位不掩
+reg[slot_dst] = x16
+```
+
+实测（`0x18205c`）：
+
+```
+dst=1 shift=0 width-1=31 res=0x8
+dst=6 shift=0 width-1=31 res=0x0 / 0x1 / 0x2 / 0x3
+```
+
+⇒ **op4 = 取位段：reg[dst] = (reg[src] >> shift) & ((1<<width)-1)**；width 为 64 时不掩。本路径里多为「取低 32 位」。
+
+### 进度
+
+已解：`17 59 20 55 40 48 24 15 4`。
+待解：`16 26 52`。
