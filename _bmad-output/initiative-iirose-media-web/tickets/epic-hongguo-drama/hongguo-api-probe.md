@@ -1722,3 +1722,49 @@ base=0x100fe6a0 off=0xfe8 val=0x50001900 mem=0x50001900 ok
 
 已解：`17 59 20 55 40 48 24 15 4 16 26`。
 待解：`52`（最后一个）。
+
+## 47. VM 提升：opcode 52 收尾，12 个 opcode 全部解完（2026-12-03）
+
+opcode 52（handler `0x183c8c`）：
+
+```
+w15 = w15 << 0x10        ; 16 位立即数左移 16
+x15 = sxtw(w15)          ; 32→64 符号扩展
+reg[dst] = x15
+```
+
+实测值都是 16 位对齐的 32 位常量：
+
+```
+dst=7 val=-0x10c0000  low16=0
+dst=9 val=0x2000000   low16=0
+dst=1 val=0x6000000   low16=0
+dst=2 val=0x3000000   low16=0
+```
+
+⇒ **op52 = reg[dst] = (int64)(int32)(sxth(imm) << 16)**。
+
+### 12 个 opcode 汇总
+
+| op | 语义 | 验证 |
+| --- | --- | --- |
+| 17 | reg[d] = reg[s] << sh | ✅ 8/8 |
+| 59 | reg[d] = (int32)reg[s] + imm16 | ✅ 2/2 |
+| 20 | reg[a]==reg[b] ? 直落 : pc += sxth(imm)<<2 | ✅ 1 样本 |
+| 55 | reg[d] = (reg[s] < sxth(imm)) ? 1 : 0 | ✅ 2/2 |
+| 48 | reg[d] = reg[s] \| (imm & 0xffff) | ✅ 命中数一致 |
+| 40 | reg[d] = *(u8*)(reg[b] + sxth(imm)) | ✅ 命中数一致 |
+| 24 | reg[d] = *(u64*)(reg[b] + sxth(imm)) | ✅ 地址实测 |
+| 15 | reg[d] = reg[s] + sxth(imm) | ✅ 4 样本 |
+| 4 | reg[d] = (reg[s] >> sh) & ((1<<w)-1) | ✅ 5 样本 |
+| 16 | *(u8*)(reg[b]+imm) = reg[s] & 0xff | ✅ 内存比对 |
+| 26 | *(u64*)(reg[b]+imm) = reg[s] | ✅ 内存比对 |
+| 52 | reg[d] = (int64)(int32)(sxth(imm)<<16) | ✅ 5 样本 |
+
+### 下一步
+
+1. 用这 12 条语义写 Python 版 VM 解释器（寄存器文件 + 栈 + 字节码流 + 指针语义）；
+2. 对同一输入与 Unicorn 结果逐条对拍，直到 Gorgon 字节一致；
+3. 对拍通过后再移植 JS（含 base64 等辅助函数与字节码数据）。
+
+这一步开始，才真正进入「可移植算法」的产出阶段。
