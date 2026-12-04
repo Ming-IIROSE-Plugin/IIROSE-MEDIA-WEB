@@ -79,6 +79,8 @@ context: []
 - `/root/venv-rev/bin/python /root/hg-data/emu/probe_vmentry.py` -- 期望：`entries=21 exits=0`（入口 `x30` 是栈基址，不能当返回地址）。
 - `/root/venv-rev/bin/python /root/hg-data/emu/probe_rf.py` -- 期望：`runs=26`。
 - `/root/venv-rev/bin/python /root/hg-data/emu/probe_phases.py` -- 期望：`calls=930 with_vm=1 entries=20`，该条 `phase_counts` 为 `pre=190 / vm=1507501 / post=275960`。
+- `/root/venv-rev/bin/python /root/hg-data/emu/probe_events.py` -- 期望：`calls=930 events=54383 with_vm=1`，`call#7` 为 `entries=20 exits=20 writes=52213`。
+- `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py 200000` -- 当前：542 步 `stop=exit`（**未通过**，最外层提前退出；目标是跑完并产出六个头）。
 - `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py` -- 期望（收尾后）：独立解释器从快照跑完并自行产出六个头，与 `sign_offline.py` 的输出逐字节一致。
 
 **Manual checks (if no CLI):**
@@ -305,6 +307,42 @@ VM 不是单层循环：SDK 的 C++ 方法会把 VM 再调进来跑一段子计�
 4. 之后再逐段替换宿主写的重放。
 
 本轮新增脚本：`probe_vmentry.py`、`probe_rf.py`、`probe_phases.py`（均在本机 `/root/hg-data/emu/`，不入库）。
+
+### 本次会话（2026-12-04 第七轮）：有序事件流 + VM 上下文栈（**未通过**）
+
+**一、事件流**
+
+- 新增 `probe_events.py`：按发生顺序记录 `宿主写 / VM 进入(状态) / VM 退出`。
+  - 只记录 **PC 在 handler 区间之外**的写（VM 自己的 store 由解释器重新生成，不重放）；
+  - entry 状态在**进入后的第一个 handler**处取，因此 `regs/slots` 是 post-prologue 的值（不是 `0x17DB70` 处清零前的残留）；
+  - 输出 `/tmp/events.json`：930 次调用共 54,383 个事件；`call#7` 为 **20 entry / 20 exit / 52,213 宿主写**。
+
+**二、解释器改动**
+
+- `vm_impl.py`：`0x180344` / `0x1803E8` 两个调用入口都按 `[sp+0x40]==r[w27] → 宿主调用`、
+  `[sp+0x38]==r[w27] → 当前上下文退出（0x187B2C epilogue）` 处理；
+  新增 `_hostcall()`：按事件流逐条执行（写→落内存；entry→压上下文并递归 `run()` 到退出；退出→回到事件流）。
+- `run_impl.py` / `compare_trace.py` 接入 `events.json`（优先于旧的 `callfx.json` 最外层窗口）。
+
+**三、结果（**未达成**）**
+
+- `run_impl.py` 不再停在 `load64 0x101005f0`，改为 542 步 `stop=exit`——**最外层上下文提前退出了**：
+  native 最外层 `rf=0x100ff6b8` 的两段运行是「起点 1、342 步、以调用结束」与「起点 846903、330 步、以 `0x187B2C` 结束」，
+  我们的最外层在 542 步就走到 `0x187B2C`，说明子 VM 没有真正跑完就返回了。
+- 子上下文的 19 次运行全部早停/发散，典型：
+  - `0xd65f03c0` 被当成数据去读（这是 ARM64 `ret` 指令字节，说明指针算错）；
+  - `load64 0xffffffffffffffff`、`load64 0x67e0ca1`（把 VM 指令字当地址）；
+  - 两次 `rf=0x118570` 直接跑到 5,000,000 步上限。
+- 目前只能确认「事件流结构与上下文栈的接线通了」，**不能**确认入口状态足以让子 VM 走对。
+
+**四、下一步**
+
+1. 给 `_hostcall` 的子 run 也传 trace，与 native 的 `rf` 段逐步对拍，定位子 VM 第一次发散；
+2. 检查 entry 状态：`ptr`（cell 值）、`slots` 是否应取 post-prologue；以及进入前宿主写是否漏了
+   「PC 在 handler 区间内的写」（这部分被当前探针排除）；
+3. 若入口状态仍不足，按 entry 记录该上下文用到的内存页（而不是全量快照）。
+
+本轮未开评审：结论是负向中间态，没有可作为验收的新论断；等下轮子上下文能对齐后再走评审。
 
 ## Review Triage Log
 
