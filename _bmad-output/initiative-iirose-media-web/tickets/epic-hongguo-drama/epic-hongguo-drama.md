@@ -74,3 +74,4 @@ risk: high
 - Open question: 分集列表是否接口分页、是否需要逐集取详情；由 Entry 1 回答。
 - Assumption: 宿站播放器可播放红果直链的媒体形态（HLS / MP4）；若摸底发现为加密流或 DRM，本 epic 范围需降级并由维护者重新拍板。
 - Decision: 2026-12-01 路线拍板：**投入逆向 App 签名**。Web 路线实测只够「取播放直链」（无签名），搜索被 `msToken`+`a_bogus` 的 JS 签名挡住、登录后仍只给 3–4 集预览，因此「搜索 + 全剧集」只能走 App 签名。签名头为 `x-ladon` / `x-khronos` / `x-argus` / `x-gorgon` / `x-helios` / `x-medusa`（`libmetasec_ml.so`），属字节 Argus/Gorgon 家族。
+- Decision: 2026-12-04 14.5 路线拍板为**纯解释器**（把 VM 语义重写成可移植代码），不转「浏览器内跑原生 .so」，也不停在做服务端签名；token 不作为限制条件，连续推进到独立实现产出正确签名。据此 14.5 的任务队列改为继续解「调用方栈被当数据区」这一层，而不是把剩余 0.055% 边缘指令当可选收尾。

@@ -29,37 +29,51 @@ context: []
 
 工作方式（2026-12-03 决定）：每做完一段就开一个子代理独立评估；评估要求修就修，没问题就继续下一步；循环推进，不再逐段交回等待「继续」。
 
-任务队列（长期，跨会话续跑）：
+任务队列（长期，跨会话续跑；2026-12-04 按实际进度重排）：
 
-1. [x] 统计块集合：219 个基本块 / 138 万次执行（§66）。
-2. [~] 按 handler 归组 219 个块，得到语义 handler 清单；把已解的 12 条静态层 + 6 条真实层语义接进 `vm.py`。
-   - 已对前 28 个高频块归类（§67）：15 个语义块（搬运、比较、读写、位段、加法、拷贝）；
-   - 待办：把这 15 个实现进 `vm.py`，用「块地址 → 语义」跑通一小段。
-3. [ ] 与 Unicorn 全程对拍（从 `0xf72a0` 到程序结束），记录第一处分叉并修正。
-4. [ ] 内存镜像从运行时快照改为「.so + 重定位 + 初始化」静态重建。
-5. [ ] 移植 JS（含 base64 等辅助）。
-6. [ ] 与真机抓包对比验证。
+1. [x] 分派模型：一张全局表（low6）+ 两张扩展表（T17/T4，mid6）+ 段内相对跳转；两段轨迹 199999 步零例外（§78、§84、§108–110）。
+2. [x] 指令语义：50 余个 handler 解出并逐样本验证；两段轨迹合计约 40 万步（§112–119）。
+3. [x] VM 状态定清：32 个寄存器 + 10 个帧槽 + `segbase`（5 段）（§89、§96、§109）。
+4. [x] 入口快照与独立解释器骨架：`snapshot.py` / `vm_impl.py` / `run_impl.py`（§122）。
+5. [ ] **当前阻塞**：VM 把调用方栈当数据区（`0x1864b4` 等 handler 写 `fp+常数` 槽，其它 handler 再读回）。
+   - 需要把这些「不写寄存器、只写内存」的 handler 的槽语义与 fp 偏移逐个解出来（§123）；
+   - 已知涉及：`0x1864b4`（store64，2272 个字）、`0x1803e8`、`0x186ce8`、`0x18260c`。
+6. [ ] 收敛剩余边缘指令：`0x1843bc`（跳转条件）、`0x18260c`（三路字节重排）、`0x185458`（非对齐 32 位读）、`0x1803e8`（上下文切换）。
+7. [ ] 独立解释器从快照跑完整流程并自行产出六个头，与原生逐字节一致。
+8. [ ] 移植 JS（含 base64 等辅助）。
+9. [ ] 与真机抓包对比验证。
 
-关键代码与数据：
+关键代码与数据（2026-12-04 更新）：
 
 - `/root/hg-data/emu/emul.py`、`jni_shim.py`、`run_native.py`、`sign_probe.py`、`sign_offline.py` —— Unicorn 侧；
-- `/root/hg-data/emu/vm_decode.py` —— 指令解码（静态层 12 条，已用样本回代）；
-- `/root/hg-data/emu/vm.py` —— 解释器骨架（32 槽 + 分页内存 + 12 条语义）；
-- `/tmp/block_set.json` —— 219 个基本块的执行次数；
-- 结论文档 `_bmad-output/initiative-iirose-media-web/tickets/epic-hongguo-drama/hongguo-api-probe.md` §31–§66。
+- `record_trace.py` / `record_mem.py` —— 采状态与访存（`PROBE_TAIL`、`PROBE_URL`）；
+- `learn_perms.py`、`fit_semantics.py`、`fit_jumps.py`、`fit_bodies.py`、`fit_perms.py`、`inject_models.py`、`imm_probe.py`、`probe2.py` —— 拟合与取真值；
+- `vm_run.py`（`TRACE=` 选轨迹）—— 全量重放对拍；
+- `snapshot.py`、`vm_impl.py`、`run_impl.py` —— 快照 + 独立解释器；
+- `mem_handlers.py`、`coverage.py` —— 内存 handler 与逐 handler 验证；
+- `tables/`（分发表、位重排、语义模型 JSON）；
+- 结论文档 `_bmad-output/initiative-iirose-media-web/tickets/epic-hongguo-drama/hongguo-api-probe.md` §78–§123。
 
-已知结论：
+已知结论（2026-12-04）：
 
-- 分发 tag 取指令字第 6–11 位，目标由带盐基址算出，静态表（`0x3c5740`）只覆盖一层；
-- 真实层块字段是规整 5 位，语义简单（加、比较、移位、乘、读写）；
-- 解释器在 444 步处因两层混用而分叉，需两层都建模。
+- 分派：`MAIN[low6]`，low6=17 走 T17[mid6]、low6=4 走 T4[mid6]，跳转是 `segbase + imm26*4`；
+- 状态：32 寄存器 + 10 帧槽 + `segbase`；帧槽是 VM 的隐藏寄存器，且部分 handler 直接读写调用方栈；
+- 两段轨迹（换 URL 前后）模型误差 0 / 1，未建模且改状态 23 / 87 步（0.055%）；
+- 输出确定性已验证：同输入两次签名逐字节一致；换 URL 时 Gorgon/Ladon/Medusa 变。
 
 ## Verification
 
 **Commands:**
 
-- `/root/venv-rev/bin/python /root/hg-data/emu/vm_decode.py` -- 期望：输出真实字节码的翻译结果，无异常。
+- `TRACE=/tmp/trace_new.json /root/venv-rev/bin/python /root/hg-data/emu/vm_run.py` -- 期望：`model mismatches 0`，未建模且改状态 23 步。
+- `TRACE=/tmp/trace_tail.json /root/venv-rev/bin/python /root/hg-data/emu/vm_run.py` -- 期望：模型算错 ≤1，未建模且改状态 87 步。
+- `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py` -- 期望（收尾后）：独立解释器从快照跑完并自行产出六个头，与 `sign_offline.py` 的输出逐字节一致。
 
 **Manual checks (if no CLI):**
 
-- 解释器与 Unicorn 的对拍脚本输出 `matched N/N`，且 N 随任务推进增长；任一分叉需定位到块与指令字。
+- 对拍脚本输出 `matched N/N` 且 `model mismatches` 为 0；任一分叉需定位到块与指令字。
+- 独立解释器与 `sign_offline.py` 对同一 flow 的六个头逐字节比对。
+
+## Notes
+
+- Decision: 2026-12-04 维护者拍板走「纯解释器」路线（不采用浏览器内跑原生 .so，也不停在做服务端签名），并要求连续推进直到独立实现产出正确签名；token 不作为限制条件。据此本票的任务队列在第 5 步（调用方栈被当数据区）继续，而不是把剩余边缘指令当作可选收尾。
