@@ -37,7 +37,7 @@ context: []
 4. [x] 入口快照与独立解释器骨架：`snapshot.py` / `vm_impl.py` / `run_impl.py`（§122）。
 5. [~] **当前阻塞**：VM 把调用方栈当数据区，且写入方是「宿主调用」。
    - `0x180344` 实际是**调用指令**：`r[d] = ptr+4` 之后 `blr x8` 跳到函数指针（`0x1804d4`）；
-   - 一次签名 **930 次调用、200 个 thunk**，解析 thunk 的 `br` 后得到 **51 个真实函数、655 次已解析调用**（`hostcalls.py`，结果在 `/tmp/hostcalls.json`）；
+   - 一次签名 **930 次调用、200 个 thunk**，解析 thunk 的 `br` 后得到 **51 个可解析目标、655 次已解析调用**（`hostcalls.py`，`/tmp/hostcalls.json`）；按接收对象 vtable 解引用则是 **161 个真实函数**（`probe_calls2.py`）；
    - thunk 本身落在 `0x28xxxx–0x2bxxxx`；解析后真实函数在 `0x26f2xx–0x26f5xx`（字符串/哈希）、`0x295xxx`（内存与哈希表）、少数 `0x17xxxx`/`0x3a2xxx`；`0xf0000xx` 是模拟器的 libc 桩；
    - 待办：逐个判定这 51 个函数的语义，纯函数（hash/编码/内存）直接重写；需要判断哪些是「写 VM 内存」的那一批。
 6. [ ] 收敛剩余边缘指令：`0x1843bc`（跳转条件）、`0x18260c`（三路字节重排）、`0x185458`（非对齐 32 位读）、`0x186ce8`（写常量 `0x4170000000000000`，9 步）、`0x1803e8`（与第 5 条同一个 `blr x8` 调用点：`0x1803e8` 走「上下文切换」路径、`0x180344` 走「取返回地址 + 调用」路径）。
@@ -71,8 +71,10 @@ context: []
 
 - `TRACE=/tmp/trace_new.json /root/venv-rev/bin/python /root/hg-data/emu/vm_run.py` -- 期望：`model mismatches 0`，未建模且改状态 23 步。
 - `TRACE=/tmp/trace_tail.json /root/venv-rev/bin/python /root/hg-data/emu/vm_run.py` -- 期望：模型算错 ≤1，未建模且改状态 87 步。
-- `/root/venv-rev/bin/python /root/hg-data/emu/hostcalls.py` -- 期望：`thunks: 200 calls: 930`，`real functions: 51 calls: 655`。
-- `/root/venv-rev/bin/python /root/hg-data/emu/hosttable.py` -- 期望：`calls: 930 resolved: 655`、`functions: 51`。
+- `/root/venv-rev/bin/python /root/hg-data/emu/hostcalls.py` -- 期望：`thunks: 200 calls: 930`；`real functions: 51`（只覆盖 thunk `br` 能解析到的部分，不是真实目标总数）。
+- `/root/venv-rev/bin/python /root/hg-data/emu/probe_calls2.py` -- 期望：`calls=930 ... unpaired=0`、`distinct real functions: 161`（按接收对象 vtable 解引用）。
+- `/root/venv-rev/bin/python /root/hg-data/emu/snapshot.py` -- 期望：`[entry] regions` 里 `0x10000000` 的 size 为 `1048576`，`vm entries: 21`。
+- `/root/venv-rev/bin/python /root/hg-data/emu/compare_trace.py 2000` -- 期望：`first register divergence at step 272`、`first handler mismatch at step 272`（索引 0 起，272 条一致）。
 - `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py` -- 期望（收尾后）：独立解释器从快照跑完并自行产出六个头，与 `sign_offline.py` 的输出逐字节一致。
 
 **Manual checks (if no CLI):**
@@ -200,6 +202,58 @@ context: []
 
 新增脚本（均在本机 `/root/hg-data/emu/`，不入库）：`hostconsume.py`、`hostwrites.py`、`pcwrites.py`、`probe_jumps.py`、`probe_18514c.py`、`probe_args.py`、`probe_calls2.py`、`compare_trace.py`。
 
+### 本次会话（2026-12-04 第五轮）：宿主调用接入解释器，撞到「VM 递归再入」
+
+**一、调用指令 `0x180344`（path A）**
+
+- 反汇编：`w24=ubfx(w,17,5)`、`w27=ubfx(w,22,5)`，`r[w24]=ptr+4`；
+  `[sp+0x40]==r[w27]` → `0x1804c0` 宿主调用；否则还有第二个比较 `[sp+0x38]==r[w27]` → `0x187b2c`；
+  两个都不命中才走普通 dispatch；三种情况 `ptr` 都前进 4。
+- 解释器现在按位解码 `w24`（不再用拟合出来的常量位域）；`[sp+0x38]` 那条分支**尚未建模**
+  （当前轨迹里 `slot38=0xfff0000`、`r27=0x18c0e0`，未命中；代码内已留注释）。
+- 新增 `probe_callfx.py`：按**最外层调用窗口**记录写与返回值 → `/tmp/callfx.json`。
+  口径限制必须写明：窗口**包含嵌套调用**，单窗口上限 200,000 次写；930 次调用里 904 次窗口为 0 写
+  （写都折进了外层窗口），call #8（`fn=0x2a80a4`，`wp=0x7216c`）撞上限，所以“202,130 次写”是**截断下界**，不是全量。
+- 正因如此，call #8 的窗口把**子 VM（调用 9–914）的整段内存效应**折叠成一次重放：
+  oracle 只能用于验证“再入之前”的纯 VM 语义，无法表达控制流再入。
+
+**二、对拍结果（口径：`compare_trace.py` 的 0 起索引）**
+
+| 指标 | 上一轮 | 本轮 |
+| --- | --- | --- |
+| 首个寄存器发散索引 | 203（`r2` 读栈槽） | 272（整组寄存器换掉） |
+| 首个指针/字不一致索引 | 245 | 272 |
+| 一致的记录数 | 245 条 | 272 条（索引 0–271） |
+
+- 第 202 步的栈槽读值已与 native 一致（`0x50013730`），`0x184600` 分支也走对。
+- 索引 272 处两边 handler **都是 `0x1832c0`**，差异是字指针（ours `0x72170` / native `0xf72a0`）与字。
+  `0xf72a0` **不是 handler**，是子 VM 的段基址/字指针：`/tmp/vm_entries.json` 记录一次签名里
+  `0x17DB70` 被进入 **21 次**，第二次 `x0=0xf72a0`，即宿主函数**递归调用了 VM 本身**（新段、新 `x4` 寄存器文件）。
+- 索引 272 寄存器整组不一致，证实子 VM 有独立寄存器文件，不能就地续跑。
+
+**三、`x28` 槽与快照**
+
+- 解释器原先完全不读 `x28` 槽。本轮把 `x28` 接进 `run_impl.py` / `compare_trace.py`，并在每步把 `ptr` 回写该槽；
+  否则一旦接入，首次调用后会把 `ptr` 复位到入口值（调试中复现过）。
+- 但要说清：本轮 245→272 的提升来自 **callfx 重放**，不是这个同步——本 run 里**没有任何宿主写命中该槽**
+  （`/tmp/memlog_snap.json` 中该槽的 271 次写全部来自 handler 区间 `0x17DC48–0x188000`）。
+- `snapshot.py` 修掉 `mem_regions()` 闭区间的 off-by-one：原先每个区少 1 字节（1MB 栈只 dump 1,048,575），
+  解释器把每区最后一字节当未映射。改为 `end-begin+1` 后重跑，栈现为 1,048,576。
+
+**四、结论**
+
+VM 不是单层循环：SDK 的 C++ 方法会把 VM 再调进来跑一段子计算，返回后再继续。解释器需要「VM 上下文栈」：
+命中再入时压入 `(segbase, ptr, x4/rf, slots)`，跑到子 VM 返回时弹回。子 VM 的返回点还没定位。
+
+**五、下一步**
+
+1. 定位子 VM 出口：native 侧钩 `0x17DB70` 的进入与对应返回（观察 `x30`/栈），确认进入-返回配对；
+2. `vm_impl` 改上下文栈：`entry` 压栈、`ret` 弹栈，`x4`（寄存器文件）随之切换；
+3. 子 VM 跑通后继续用 `compare_trace.py` 的「首个指针/字不一致索引」验收，再逐段替换 oracle；
+   oracle 只保留作指令语义回归，不再作为端到端手段。
+
+本轮新增脚本（本机 `/root/hg-data/emu/`，不入库）：`probe_callfx.py`；第四轮已引入 `probe_calls2.py`、`probe_callwin.py`。
+
 ## Review Triage Log
 
 - `medium` — 评审 diff 混入了另一张票（Entry 9）的未提交 `src/**` 改动，且 diff 自带的 NOTE 说「只覆盖本次会话」。属实：工作区本来就不干净（9 个文件是别的票的在途改动）。处理：本次只提交本票的两个文档文件，不碰 `src/**`；后续生成评审 diff 前先确认工作区干净。
@@ -227,3 +281,14 @@ context: []
 - `low`（第三轮）— 第三轮会话记录又被追加在 `## Review Triage Log` 之后（第二轮刚修过同一处）。已移回日志之前，并在恢复时避免误替换日志正文。
 - `low`（第三轮）— `hosteffects.py` 未登记进「关键代码与数据」和 `Verification`。已登记，但标注为「`resolved=0` 待修，暂不作为验收命令」。
 - `low`（第三轮）— 标题「44 个方法的内存效应分布」与数据不符（分组键空间不是 44 个方法），任务队列也没写入「先做 25 个碰全局」的新下一步。已改标题为「数据已撤回」，并把新下一步并入队列。
+- `high`（第五轮）— 文档称「每步把 `ptr` 写回 `x28` 槽」，但 `run_impl.py` / `compare_trace.py` 当时没传 `x28`，该分支是死代码；且「不维护槽导致 dispatch 用旧指针」不是本轮提升的原因。属实：已把 `x28` 接进两个驱动并保留每步回写；文档改为说明提升来自 callfx 重放、本 run 无宿主写命中该槽。
+- `high`（第五轮）— `/tmp/callfx.json` 不是「全部写」：最外层窗口含嵌套调用，单窗口上限 200,000 写，call #8 撞上限，202,130 是截断下界；call #8 的窗口折进了子 VM（调用 9–914）的效应。属实：文档已改写口径，并明确 oracle 不能用于再入之后。
+- `medium`（第五轮）— `0x180344` 同一块还有 `[sp+0x38]==r[w27] → 0x187b2c` 的第二分支，文档写成「否则照常 dispatch」。属实：文档已写明该分支未建模，代码内留注释。
+- `medium`（第五轮）— `w24` 在代码里取的是拟合位域（`/tmp/perms.json` 全是 `const 31`），只是 930 次调用恰好都是同一个字 `0x67e0c91`。属实：已改成 `(w>>17)&0x1F` 的显式解码。
+- `medium`（第五轮）— 「首个 handler 错位第 272 步」不准确：272 处 handler 两边都是 `0x1832c0`，差的是字指针与字。属实：文档改为「首个指针/字不一致」。
+- `medium`（第五轮）— 「一致步数 271」与同表 272 的尺度不一致（0 起索引 vs 最后一致索引），与上一轮 245 也不是同一口径。属实：表格统一为 0 起索引，写成「272 条（索引 0–271）」。
+- `medium`（第五轮）— `0xf72a0` 被称为「handler 落点」，实际是子 VM 的段基址/字指针。属实：已更正。
+- `medium`（第五轮）— `snapshot.py` 按 `end-begin` dump，Unicorn 的 `mem_regions()` end 是闭区间，每个区少 1 字节；解释器把每区最后一字节当未映射。属实：已改为 `end-begin+1` 并重跑，栈 size 恢复 1,048,576。
+- `medium`（第五轮）— `## Verification` 没有本轮的可复现命令（`compare_trace.py`、`probe_callfx.py`、`snapshot.py`），且仍把 51 当作真实函数总数。属实：已补命令与期望值，51 标注为 thunk `br` 可解析目标、161 为 vtable 解引用总数。
+- `low`（第五轮）— 脚本清单把第四轮已引入的 `probe_calls2.py` / `probe_callwin.py` 记成本轮新增，且 `callwin.json` 未被正文引用。属实：已更正清单与引用。
+- `defer`（第五轮）— `0x180344` 的 `[sp+0x38] → 0x187b2c` 分支仍未实现；当前轨迹未命中，留到「上下文栈」之后处理。
