@@ -54,6 +54,7 @@ context: []
 - `snapshot.py`、`vm_impl.py`、`run_impl.py` —— 快照 + 独立解释器；
 - `hostcalls.py`（thunk/真实函数计数 → `/tmp/hostcalls.json`）、`hosttable.py`（word/thunk/接收对象/真实函数 → `/tmp/hosttable.json`）、`probe3.py`（三处钩子逐字采操作数）；
 - `hosteffects.py`（宿主调用的内存效应；**当前 `resolved=0` 待修，暂不作验收命令**）；
+- `probe_vmentry.py`（VM 进入状态与退出探测）、`probe_rf.py`（按 `x4` 切分上下文运行）、`probe_phases.py`（宿主调用分相 + VM 进入/退出）；
 - `mem_handlers.py`、`coverage.py` —— 内存 handler 与逐 handler 验证；
 - `tables/`（分发表、位重排、语义模型 JSON）；
 - 结论文档 `_bmad-output/initiative-iirose-media-web/tickets/epic-hongguo-drama/hongguo-api-probe.md` §78–§123。
@@ -75,6 +76,9 @@ context: []
 - `/root/venv-rev/bin/python /root/hg-data/emu/probe_calls2.py` -- 期望：`calls=930 ... unpaired=0`、`distinct real functions: 161`（按接收对象 vtable 解引用）。
 - `/root/venv-rev/bin/python /root/hg-data/emu/snapshot.py` -- 期望：`[entry] regions` 里 `0x10000000` 的 size 为 `1048576`，`vm entries: 21`。
 - `/root/venv-rev/bin/python /root/hg-data/emu/compare_trace.py 2000` -- 期望：`first register divergence at step 272`、`first handler mismatch at step 272`（索引 0 起，272 条一致）。
+- `/root/venv-rev/bin/python /root/hg-data/emu/probe_vmentry.py` -- 期望：`entries=21 exits=0`（入口 `x30` 是栈基址，不能当返回地址）。
+- `/root/venv-rev/bin/python /root/hg-data/emu/probe_rf.py` -- 期望：`runs=26`。
+- `/root/venv-rev/bin/python /root/hg-data/emu/probe_phases.py` -- 期望：`calls=930 with_vm=1 entries=20`，该条 `phase_counts` 为 `pre=190 / vm=1507501 / post=275960`。
 - `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py` -- 期望（收尾后）：独立解释器从快照跑完并自行产出六个头，与 `sign_offline.py` 的输出逐字节一致。
 
 **Manual checks (if no CLI):**
@@ -213,7 +217,7 @@ context: []
   （当前轨迹里 `slot38=0xfff0000`、`r27=0x18c0e0`，未命中；代码内已留注释）。
 - 新增 `probe_callfx.py`：按**最外层调用窗口**记录写与返回值 → `/tmp/callfx.json`。
   口径限制必须写明：窗口**包含嵌套调用**，单窗口上限 200,000 次写；930 次调用里 904 次窗口为 0 写
-  （写都折进了外层窗口），call #8（`fn=0x2a80a4`，`wp=0x7216c`）撞上限，所以“202,130 次写”是**截断下界**，不是全量。
+  （写都折进了外层窗口），call #7（0-based 索引；`fn=0x2a80a4`，`wp=0x7216c`）撞上限，所以“202,130 次写”是**截断下界**，不是全量。
 - 正因如此，call #8 的窗口把**子 VM（调用 9–914）的整段内存效应**折叠成一次重放：
   oracle 只能用于验证“再入之前”的纯 VM 语义，无法表达控制流再入。
 
@@ -254,6 +258,54 @@ VM 不是单层循环：SDK 的 C++ 方法会把 VM 再调进来跑一段子计�
 
 本轮新增脚本（本机 `/root/hg-data/emu/`，不入库）：`probe_callfx.py`；第四轮已引入 `probe_calls2.py`、`probe_callwin.py`。
 
+### 本次会话（2026-12-04 第六轮）：递归 VM 的结构与入口状态
+
+**一、进入/退出的真实形态**
+
+- 入口是函数 `0x17DAFC` 的内部标签 `0x17DB70`（`mov x4,x12`）：`0x17DAFC` 才是 prologue
+  （`sub sp,sp,#0xf0; stp x29,x30,[sp,#0x90]; …`），`0x17DB44` 用 `ldp x13,x30,[x4]` 从 **`[x4]` 指向的结构**里取出 `x30`；
+  所以 `x30` 是宿主上下文给的栈基址，不是 ARM64 调用约定里的 LR，也不是函数入口的返回地址。
+  静态扫描没有找到任何 `bl/b #0x17dafc`，进入应是函数指针调用（谁的指针还没确认）。
+- 退出是按 `0x187B2C` 起的一段 epilogue：`ldp x20,x19,[sp,#0xe0] … ldp x28,x27,[sp,#0xa0]`，
+  **`0x187B40` `ldp x29,x30,[sp,#0x90]`、`0x187B44` `add sp,sp,#0xf0`、`0x187B48` `ret`**。
+  返回地址在栈上，不在入口 `x30`，所以「钩入口的 x30 标退出」不可行（`probe_vmentry.py`：`entries=21 exits=0`）。
+- `probe_rf.py` 按 `x4`（寄存器文件）变化切分，一次签名有 **26 段上下文运行**。同一个 `rf` 会多次出现
+  （`0x100fe108`：343 / 4292 / 4907 / 8239 / 845586 共 5 次）；其中 343→4292 是「调用期间挂起、返回后继续」，
+  但 `phases.json` 的 entry 9–14 是 **6 条完全相同的连续 entry**（`segbase=0xf0400`、`rf=0x100f9af8`、
+  `fp=0x100f98c0`、`cell=0x100f9af0`、`x30=0x100f9c10`），同一个 `rf` 会被入口的 `str xzr,[x12]` 覆盖外层状态，
+  只能是**串行复用/重复进入**。因此「rf 复现 ⇒ 嵌套」不成立，只能按每次 entry/exit 配对判断。
+
+**二、递归发生在同一个宿主调用的窗口里**
+
+- `probe_phases.py` 按「最外层调用 + VM 进入/退出」分相记录：**930 次宿主调用中只有 1 次**（`call#7`，0-based；
+  `fn=0x2a80a4`）窗口内出现 VM 再入，**20 次进入**都在它里面。
+  写相位不是一次 `pre→vm→post`，而是 `pre` 后接 **16 组 `vm→post`**（共 33 段）；按相位名聚合的总数是
+  `pre=190 / vm=1,507,501 / post=275,960`。
+- 归属只说「在 `call#7` 的窗口内」：`0x2a80a4` 自身体内没有进入 VM 的调用（其前段只有 `bl 0x17ab1c`、
+  `bl 0x2a8148`），20 次进入由窗口内的更深层函数发起，具体是哪个函数尚未定位。
+- `/tmp/phases.json` 记了这 **20** 次 entry 的 `segbase/rf/fp/cell` 与进入前的 32 个寄存器、10 个槽；
+  但 `0x17DB70` 紧接着就是 `0x17DB80 str xzr,[x12]`，所以寄存器/槽读数是**清零前的栈残留**，
+  不能当成 VM 初始化后的状态。可靠的是 `segbase`（x0）、`rf`（x12）、`cell=x30-0x120`、`fp`（x29）。
+  另一次 entry（`segbase=0x6e6b0`）不在任何宿主调用窗口内，只在 `probe_vmentry.py` 的 21 条里，故 21 与 20 的差 1 由此而来。
+
+**三、oracle 口径必须再改**
+
+- `callfx.json`（最外层窗口）对 `call#7` 只记到 **200,000 次写上限**（该条 `nw=200000`，全文件合计 202,130），
+  上一节引用的 1,507,501 来自 `phases.json`，**callfx 里没有**；所以「把 1.5M 折叠成一次重放」的说法不成立，
+  只能说 callfx 被截断、完整量在 phases。
+- 正确形态是**有序事件流**：`(宿主写 | VM 进入(状态) | VM 退出)` 按发生顺序记录；解释器按事件推进，
+  进入时压上下文、退出时弹；子 VM 自己产生的写不再重放。
+
+**四、下一步**
+
+1. 把 `phases.json` 的写与 entry/exit 合并成一条有序事件流（当前写与事件分开记录，顺序信息不够）；
+2. `vm_impl` 加上下文栈：`(segbase, ptr, rf, cell, slots, r[])` 压/弹；`0x187B2C` 作为退出处理；
+3. 验收不能只看 26 段 `rf`：entry 9–14 六次共用同一 `rf`，压栈写错也看不出来。必须按**每次 entry 与 exit 的配对**
+   以及 `cell`/`ptr` 变化为准；
+4. 之后再逐段替换宿主写的重放。
+
+本轮新增脚本：`probe_vmentry.py`、`probe_rf.py`、`probe_phases.py`（均在本机 `/root/hg-data/emu/`，不入库）。
+
 ## Review Triage Log
 
 - `medium` — 评审 diff 混入了另一张票（Entry 9）的未提交 `src/**` 改动，且 diff 自带的 NOTE 说「只覆盖本次会话」。属实：工作区本来就不干净（9 个文件是别的票的在途改动）。处理：本次只提交本票的两个文档文件，不碰 `src/**`；后续生成评审 diff 前先确认工作区干净。
@@ -292,3 +344,13 @@ VM 不是单层循环：SDK 的 C++ 方法会把 VM 再调进来跑一段子计�
 - `medium`（第五轮）— `## Verification` 没有本轮的可复现命令（`compare_trace.py`、`probe_callfx.py`、`snapshot.py`），且仍把 51 当作真实函数总数。属实：已补命令与期望值，51 标注为 thunk `br` 可解析目标、161 为 vtable 解引用总数。
 - `low`（第五轮）— 脚本清单把第四轮已引入的 `probe_calls2.py` / `probe_callwin.py` 记成本轮新增，且 `callwin.json` 未被正文引用。属实：已更正清单与引用。
 - `defer`（第五轮）— `0x180344` 的 `[sp+0x38] → 0x187b2c` 分支仍未实现；当前轨迹未命中，留到「上下文栈」之后处理。
+- `high`（第六轮）— 「SDK 的这一个方法把 VM 反复调起 20 次」不准确：`phases.json` 只按最外层调用归属，`0x2a80a4` 自身体内没有进入 VM 的调用；20 次由窗口内更深层函数发起。属实：文档改为「在 `call#7` 窗口内」，并发起函数标注为未定位。
+- `high`（第六轮）— 「rf 复现 ⇒ 嵌套」不成立：`0x100fe108` 出现 5 次而非 2 次，且 entry 9–14 是 6 条完全相同的连续 entry（同一 `rf`、同一 `cell`），只能是串行复用。属实：文档区分了 343→4292 的挂起/继续与串行重复，并把验收改为 entry/exit 配对。
+- `medium`（第六轮）— 「callfx 把 1.5M 嵌套 VM 写折叠成一次重放」错：callfx 该条被 200,000 上限截断，1,507,501 来自 `phases.json`。属实：文档改为 callfx 截断、完整量在 phases。
+- `medium`（第六轮）— 把入口 32 个寄存器/10 个槽当「入口状态」：`0x17DB80 str xzr,[x12]` 会清零，读数是清零前的栈残留。属实：文档只把 `segbase/rf/fp/cell` 当可靠值。
+- `medium`（第六轮）— `0x17DB70` 不是函数入口，prologue 在 `0x17DAFC`，`x30` 来自 `[x4]` 指向的结构。属实：文档已改写。
+- `medium`（第六轮）— epilogue 引文起点错：三条指令在 `0x187B40/44/48`，不在 `0x187B2C`。属实：已标注具体地址。
+- `medium`（第六轮）— 写相位被写成一次 `pre→vm→post`：实际是 `pre` 后接 16 组 `vm→post`（33 段）。属实：文档已写清。
+- `medium`（第六轮）— `## Verification` 未登记 `probe_vmentry.py` / `probe_rf.py` / `probe_phases.py`；「关键代码与数据」未收录。属实：已补命令与清单。
+- `low`（第六轮）— 调用编号口径不一致（第五轮 `#8`、第六轮 `#7`）。属实：统一为 0-based 并注明。
+- `low`（第六轮）— 「第 271 步之前」与「索引 0–271」不一致。属实：已改为「索引 0–271」。
