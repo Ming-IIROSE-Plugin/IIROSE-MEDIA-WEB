@@ -79,7 +79,7 @@ context: []
 - `/root/venv-rev/bin/python /root/hg-data/emu/probe_vmentry.py` -- 期望：`entries=21 exits=0`（入口 `x30` 是栈基址，不能当返回地址）。
 - `/root/venv-rev/bin/python /root/hg-data/emu/probe_rf.py` -- 期望：`runs=26`。
 - `/root/venv-rev/bin/python /root/hg-data/emu/probe_phases.py` -- 期望：`calls=930 with_vm=1 entries=20`，该条 `phase_counts` 为 `pre=190 / vm=1507501 / post=275960`。
-- `/root/venv-rev/bin/python /root/hg-data/emu/probe_events.py` -- 期望：`calls=930 events=54383 with_vm=1`，`call#7` 为 `entries=20 exits=20 writes=52213`。
+- `/root/venv-rev/bin/python /root/hg-data/emu/probe_events.py` -- 期望：`calls=930 events=54383 with_vm=12`，`call#7` 为 `entries=1 exits=1`。
 - `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py 200000` -- 当前：542 步 `stop=exit`（**未通过**，最外层提前退出；目标是跑完并产出六个头）。
 - `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py` -- 期望（收尾后）：独立解释器从快照跑完并自行产出六个头，与 `sign_offline.py` 的输出逐字节一致。
 
@@ -315,7 +315,8 @@ VM 不是单层循环：SDK 的 C++ 方法会把 VM 再调进来跑一段子计�
 - 新增 `probe_events.py`：按发生顺序记录 `宿主写 / VM 进入(状态) / VM 退出`。
   - 只记录 **PC 在 handler 区间之外**的写（VM 自己的 store 由解释器重新生成，不重放）；
   - entry 状态在**进入后的第一个 handler**处取，因此 `regs/slots` 是 post-prologue 的值（不是 `0x17DB70` 处清零前的残留）；
-  - 输出 `/tmp/events.json`：930 次调用共 54,383 个事件；`call#7` 为 **20 entry / 20 exit / 52,213 宿主写**。
+  - 输出 `/tmp/events.json`：930 次调用共 54,383 个事件。**归属口径已改**：初版按最外层归（`call#7` 20 entry / 20 exit / 52,213 写），
+  第八轮改为**按最内层调用**归（12 个调用各 1 次 entry；`call#7` 1 entry / 1 exit / 373 事件）。
 
 **二、解释器改动**
 
@@ -343,6 +344,32 @@ VM 不是单层循环：SDK 的 C++ 方法会把 VM 再调进来跑一段子计�
 3. 若入口状态仍不足，按 entry 记录该上下文用到的内存页（而不是全量快照）。
 
 本轮未开评审：结论是负向中间态，没有可作为验收的新论断；等下轮子上下文能对齐后再走评审。
+
+### 本次会话（2026-12-04 第八轮）：事件按最内层归属；发现「进入后」的宿主写
+
+**一、归属修正**
+
+- `probe_events.py` 的写与 entry/exit 都改为记到 `stack[-1]`（当前最内层调用）：
+  930 次调用里 **12 个调用各触发 1 次 VM 进入**；`call#7`（`0x2a80a4`）只是 1 entry / 1 exit / 373 事件。
+- 解释器 `_hostcall` 相应按“每个调用自己的事件表”处理；上下文 `sp` 也随 entry 切换（entry 记 `SP`：外层 `0x100fe3c0`、内层 `0x100fc950`）。
+
+**二、子 VM 的第一次发散（已定位到具体因果）**
+
+- 子上下文 `segbase=0xf72a0` 与 native `rf=0x100fe108` 段（原始 342 起、去重后 2899 步）逐步对拍：
+  handler + ptr **前 609 步全对**，第 610 步寄存器首次发散（`r2`：ours `0x100fde80` / native `0x100fe028`）。
+- 原因不是指令语义，是**宿主写的时序**：
+  - native 在原始 1005（内层调用 handler `0x180344`，`ptr=0xf7c1c`）比较 `r[25]=0x2b0528` 与 `[sp+0x40]`，此时 `[sp+0x40]` **已是 `0x2b0528`**；
+  - 这条写（`0x100fc990 ← 0x2b0528`）在 `/tmp/events.json` 的 `call#7` 里排在第 **203** 个事件，**在 entry（第 190 个）之后**；
+  - 按现有“先跑完子 VM 再继续事件表”的处理，它被放到子 VM 返回之后才写，子 VM 在 609 步读到的还是旧值 `0x100fcbb0`。
+- 也就是说：**进入之后、退出之前**仍有一批宿主写（不是深层 trampoline 调用产生，当前事件表把它们记在外层调用里），必须在子 VM 执行到对应位置时写入，而不是等子 VM 跑完。
+
+**三、下一步**
+
+1. 事件表加“站点”：宿主写记录发生时的 VM 指针（`u64(x28)`）与上下文 id；解释器在每个 handler 取指前应用该站点的写（先按 ptr 唯一性验证，若同一 ptr 跨上下文重复再按 context id 区分）；
+2. 用「第 610 步 `r2`」作为验收点：修好后应先到 0x100fe028，再继续向 2899 步推进；
+3. 站点点位模型稳定后，再把宿主写替换成真语义。
+
+本轮仍未开评审：结论是诊断性的，且第七轮的数字已被本轮的归属修正取代，评审放到上下文能跑通之后。
 
 ## Review Triage Log
 
