@@ -52,6 +52,7 @@ context: []
 - `learn_perms.py`、`fit_semantics.py`、`fit_jumps.py`、`fit_bodies.py`、`fit_perms.py`、`inject_models.py`、`imm_probe.py`、`probe2.py` —— 拟合与取真值；
 - `vm_run.py`（`TRACE=` 选轨迹）—— 全量重放对拍；
 - `snapshot.py`、`vm_impl.py`、`run_impl.py` —— 快照 + 独立解释器；
+- `hostcalls.py`（thunk/真实函数计数 → `/tmp/hostcalls.json`）、`hosttable.py`（word/thunk/接收对象/真实函数 → `/tmp/hosttable.json`）、`probe3.py`（三处钩子逐字采操作数）；
 - `mem_handlers.py`、`coverage.py` —— 内存 handler 与逐 handler 验证；
 - `tables/`（分发表、位重排、语义模型 JSON）；
 - 结论文档 `_bmad-output/initiative-iirose-media-web/tickets/epic-hongguo-drama/hongguo-api-probe.md` §78–§123。
@@ -69,6 +70,8 @@ context: []
 
 - `TRACE=/tmp/trace_new.json /root/venv-rev/bin/python /root/hg-data/emu/vm_run.py` -- 期望：`model mismatches 0`，未建模且改状态 23 步。
 - `TRACE=/tmp/trace_tail.json /root/venv-rev/bin/python /root/hg-data/emu/vm_run.py` -- 期望：模型算错 ≤1，未建模且改状态 87 步。
+- `/root/venv-rev/bin/python /root/hg-data/emu/hostcalls.py` -- 期望：`thunks: 200 calls: 930`，`real functions: 51 calls: 655`。
+- `/root/venv-rev/bin/python /root/hg-data/emu/hosttable.py` -- 期望：`calls: 930 resolved: 655`、`functions: 51`。
 - `/root/venv-rev/bin/python /root/hg-data/emu/run_impl.py` -- 期望（收尾后）：独立解释器从快照跑完并自行产出六个头，与 `sign_offline.py` 的输出逐字节一致。
 
 **Manual checks (if no CLI):**
@@ -104,6 +107,22 @@ context: []
 其中 6 个是叶子（不调用别人），最大的一支 78 条指令、最小 6 条。规模比「200 个入口」小一个量级，
 按「44 个小型方法」评估是可行的。
 
+### 本次会话（2026-12-04 第二轮）：宿主调用是「数据驱动」
+
+- 本次运行的 655 次可解析调用，触发它们的**VM 指令字都是 `0x67e0c91`**（mid6=50 的 call handler，入口 `0x180344`）。
+  实际 `blr x8` 在 `0x1804d4`，且同一段尾代码也从 `0x1802d4`、`0x1803e8` 可达——所以「只有一种调用形态」不能由这一条字推出。
+- 调用前序是 `ldr x8,[sp+0x28] ; ldr x8,[x8] ; ldr x0,[x9] ; blr x8`：
+  **被调函数取自 VM 的槽/值，不是编码在指令里**——这是本轮唯一由数据支撑的结论。
+- `0x1804d4` 处的 `x0` 是 **thunk 的接收对象**，全部指向栈（`0x100xxxxx`）；
+  真实函数拿到的 `x0` 是 thunk 从对象字段里取的（`ldp x1,x8,[x0]; mov x0,x8; br x1`），所以「self 指向栈」只对 thunk 接收者成立。
+  另有 57 次目标是 `0xf0000xx` 的 libc 桩（STUB_BASE=0x0F000000），没有「方法」可调。
+- 抽样三个：`0x3a2108` 是 `b 0x3c0790`（GOT 指向 free），`0x295bcc` 是容器 clear，`0x26f220` 是小对象构造（vtable + `malloc(8)`）。
+  其中 `0x295bcc` 要读模块全局表（`adrp x9,#0x460000; ldr x9,[x9,#0xb08]`）——按 §124 第 4 条，这类「依赖全局注册表」的方法要单独记录，不能一概当成纯内存变换。
+- 因此 44 个方法只完成了 3 个抽样，**尚未分类完毕**；「解释器可以沿用快照栈内存」是待验证的假设，不是结论
+  （§123 已指出这块栈是调用方帧，换输入后布局会变，`run_impl.py` 目前仍停在 `load64 0x101005f0 unmapped`）。
+
+新增脚本 `hosttable.py`（实际输出 4 列：`word, thunk, x0, real`，`/tmp/hosttable.json`）；`hostcalls.py` 输出 thunk/真实函数的计数（`/tmp/hostcalls.json`）。
+
 ## Review Triage Log
 
 - `medium` — 评审 diff 混入了另一张票（Entry 9）的未提交 `src/**` 改动，且 diff 自带的 NOTE 说「只覆盖本次会话」。属实：工作区本来就不干净（9 个文件是别的票的在途改动）。处理：本次只提交本票的两个文档文件，不碰 `src/**`；后续生成评审 diff 前先确认工作区干净。
@@ -113,3 +132,11 @@ context: []
 - `low` — §124「下一步」写的是已完成的 thunk 解析，并把已拍板的路线重新抛回维护者。已就地更正为「已完成 / 待办是判定 44 个方法」。
 - `low` — §124 写真实函数在 `0x28xxxx–0x2bxxxx`，计划写 `0x26f2xx–0x26f5xx`/`0x295xxx`。两处指的是不同对象（thunk 落点 vs 真实函数），已分别写明。
 - `low` — 任务队列丢掉了 `0x186ce8`，且 `0x1803e8` 在第 5/6 条里标签不一致（宿主调用点 vs 上下文切换）。已补回 `0x186ce8`，并把 `0x1803e8` 写成「同一个 `blr x8` 调用点的另一条路径」。
+
+- `medium`（第二轮）— 会话记录把「解释器可以沿用快照里的栈内存」当成结论，但没有新证据，且与 §123「栈是调用方帧、换输入布局会变」冲突，`run_impl.py` 仍停在 unmapped。属实：已改为「待验证的假设」，并写明仍未通过。
+- `medium`（第二轮）— 「这 44 个方法都是小工具」只抽样了 3 个，其中 `0x295bcc` 还要读模块全局表（`adrp x9,#0x460000; ldr x9,[x9,#0xb08]`），而 §124 要求这类依赖单独上报。属实：已改为「只完成 3 个抽样、尚未分类完毕」，并把全局表依赖写进记录。
+- `low`（第二轮）— 「655 次调用的第一个参数（self）全部指向栈」说法不准：`0x1804d4` 的 `x0` 是 thunk 的接收对象，真实函数拿到的是对象字段（`ldp x1,x8,[x0]; mov x0,x8; br x1`），且 57 次目标是 libc 桩。已改为「thunk 接收者在栈上」，并注明桩调用没有方法。
+- `low`（第二轮）— 「同一条指令字 `0x67e0c91`（`0x180344`，即 call 指令）」把字、handler、`blr` 地址混为一处：handler 是 `0x180344`，`blr x8` 在 `0x1804d4`，同一段尾代码也从 `0x1802d4`/`0x1803e8` 可达。已分开表述，并声明「只有一种调用形态」不能由这一条字推出。
+- `low`（第二轮）— `hosttable.py` 文档串写 6 列、实际 4 列；脚本也没进「关键代码与数据」和 `Verification`。已修文档串，补齐清单与两条复现命令。
+- `low`（第二轮）— 评审 diff 的基线不是 HEAD（`lenses_ran` 那次提交被重复计入），工作区仍有 9 个别的票的 `src/**` 改动。属实：下一轮评审 diff 一律从 HEAD 取，且只在工作区干净或已排除他票路径时才生成。
+- `low`（第二轮）— 第二轮会话记录被追加在 `## Review Triage Log` 之后，后续 triage 只能插到它前面。已把会话记录移到日志之前。
