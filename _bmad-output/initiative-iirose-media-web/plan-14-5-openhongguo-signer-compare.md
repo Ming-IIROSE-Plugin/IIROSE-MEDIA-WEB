@@ -1,0 +1,68 @@
+---
+title: "openhongguo Go 签名与 libmetasec 离线签名逐字节对比"
+type: chore
+ticket: "5"
+created: "2026-12-05"
+status: built
+baseline_revision: ""
+route: oneshot
+route_source: auto
+risk: medium
+review: ""
+review_source: ""
+lenses_ran: []
+review_loop_iteration: 0
+context: []
+---
+
+<frozen-after-approval>
+
+## Intent
+
+**Problem:** 14.5 目前的路线是把 `libmetasec_ml.so` 的签名 VM 重写成解释器，成本很高；外部项目 openhongguo（Apache-2.0）已把 App 签名库（v04.10.03）移植成 Go 实现。需要判断两条实现是否给出同一组六个头，从而决定 14.5 是「移植 Go 签名器」还是「继续解释器」。
+
+**Approach:** 用 Node 版 openhongguo 的自定义 `transport` 截获一次真实签名请求（不发出网络请求），把同一 URL/请求体喂给 `sign_offline.py`，逐字节比较 `X-Gorgon`、`X-Argus`、`X-Helios`、`X-Medusa`、`X-Khronos`、`X-Ladon`。
+
+</frozen-after-approval>
+
+## Implementation Notes
+
+- Node 版 openhongguo 的自定义 `transport` 方案卡在匿名设备注册：注册接口返回空 guest identity（本机出口被拒/内容编码限制），未截获到签名请求。
+- 改用源码 + 本机编译 Go（go1.22.12，装到 `/usr/local/go`）：`/tmp/ohg-spike/repo/cmd/signprint/main.go` 直接调用 `internal/protocol/sign.SignGET`，固定 entropy（`NowSecs=1700000000`、`GorgonRandom=0x1234`、其余 random=1、`EnvLaunch=100`、`EnvPID=10001`）与 `nowMillis=1700000000123`、`device_id=iid=1`、`version=7.3.9.32`。
+- `sign_offline.py` 对同一 URL 运行（emul 已把 clock 固定为 1700000000、`rand()` 固定返回 `0x1234`、`getpid=12345`）。
+
+**对比结果（同一 URL）**
+
+| 头 | openhongguo（Go） | libmetasec（离线） | 一致 |
+| --- | --- | --- | --- |
+| X-Argus | `APFTZQ==` | `APFTZQ==` | 是 |
+| X-Khronos | `1700000000` | `1700000000` | 是 |
+| X-Gorgon | `840434120800eab85e60478d34381c47ae2ad716c8c4b7c2c86a` | `8404607d00000e91dad072925856200bb730961d68f4c28ed14e` | 否 |
+| X-Helios | `AQAAACA2QFxmRoHYYPQv+uCpG6I8IaH4XoDCfRH2rdp9VPk7` | `NBIAAD9ZCQtjGBxa5K7Q1JhHGTG9UpEM1kwLcQUF7Mat2KPy` | 否 |
+| X-Ladon | `ZVPxAA==` | `512ESg==` | 否 |
+| X-Medusa | 长串，前缀 `BfFTZS26HK9JhF4mP0T9SSKcnzM` 相同 | 同前缀，后续字段不同 | 否 |
+
+- 结论：**六个头不全逐字节一致**；X-Argus、X-Khronos 一致，其余四个不同。差异集中在依赖设备档案与随机/计数的头（Gorgon/Helios/Medusa/Ladon）。
+- 未做进一步熵对齐：Go 侧 `EnvLaunch/EnvPID/randoms` 与 `.so` 内部取值不同，且 Go 会按 `_rticket` 在 16 种算法里择优（本次 `_rticket` 被推到 +137ms）。在不对齐这两套熵来源前，逐字节相等既不可证也不可否。
+
+**产物**
+
+- `/tmp/ohg-spike/repo`（openhongguo 源码，depth 1）；`/tmp/ohg-spike/repo/cmd/signprint/main.go`（签名打印程序）。
+- `/tmp/ohg-spike/flow.json`（同一 URL）；`/tmp/ohg-spike/go.out`、`/tmp/ohg-spike/so.out`（两侧输出）。
+
+
+oneshot：这是对比 spike，产物是 `/tmp` 下的脚本与一份结果记录，不改仓库代码。
+
+## Verification
+
+**Commands:**
+
+- `node /tmp/ohg-spike/capture.mjs` -- 期望：截获一次 search 请求，打印 URL 与六个签名头，不发出网络请求。
+- `/root/venv-rev/bin/python /root/hg-data/emu/sign_offline.py /tmp/ohg-spike/flow.json 0x03000001` -- 期望：对同一 URL 输出六个头。
+- `cd /tmp/ohg-spike/repo && PATH=/usr/local/go/bin:$PATH go run ./cmd/signprint` -- 实际：输出 Go 侧六个头（见 `/tmp/ohg-spike/go.out`）。
+- `/root/venv-rev/bin/python /root/hg-data/emu/sign_offline.py /tmp/ohg-spike/flow.json 0x03000001` -- 实际：输出 .so 侧六个头（见 `/tmp/ohg-spike/so.out`）。
+- 逐字节比对（人工/脚本）：X-Argus、X-Khronos 一致；X-Gorgon、X-Helios、X-Ladon、X-Medusa 不一致。
+
+**Manual checks (if no CLI):**
+
+- 六个头在同一 URL/请求体下逐字节相同，或差异被定位到具体头与首个不同字节。
