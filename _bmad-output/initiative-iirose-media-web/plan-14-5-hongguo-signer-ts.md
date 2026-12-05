@@ -3,7 +3,7 @@ title: "红果签名器 TS 移植（源自 openhongguo 的 Go 实现）"
 type: feature
 ticket: "5"
 created: "2026-12-05"
-status: ready-for-dev
+status: in-progress
 baseline_revision: "25df6920fad0cc1453d3c30cd3855f01270a3bc7"
 route: full
 route_source: auto
@@ -53,12 +53,12 @@ context:
 
 **Execution:**
 
-- [ ] `/tmp/ohg-spike/repo/cmd/signvec/main.go` -- 用固定 entropy/时间生成 GET、POST、播放 v5 的参考向量（query + 全部头） -- 作为 TS 的字节级基准。
-- [ ] `src/hongguo/sign/prim.ts` `sm3.ts` `aes.ts` -- 移植位运算、SM3、AES-CTR 基元 -- 后续算法共用。
-- [ ] `src/hongguo/sign/f13.ts` `medusa.ts` `medusa_v5.ts` -- 移植 medusa v5 的输入构造、16 变体择优与设备布局 -- 六个头中最复杂的一支。
-- [ ] `src/hongguo/sign/gorgon.ts` `helios.ts` `ladon.ts` -- 移植其余三支 -- 组合成完整头集。
-- [ ] `src/hongguo/sign/request.ts` `playback.ts` `index.ts` -- SignGET/SignPOST/PlaybackV5 + 对外 API `signHeaders()` -- 浏览器调用入口。
-- [ ] `src/hongguo/sign/vectors.test.ts` + `testdata/vectors.json` -- 逐字节向量回归与择优/缺省随机用例 -- 验收证明。
+- [x] `/tmp/ohg-spike/repo/cmd/signvec/main.go` -- 用固定 entropy/时间生成 GET、POST、播放 v5 的参考向量（query + 全部头） -- 作为 TS 的字节级基准。
+- [x] `src/hongguo/sign/prim.ts` `sm3.ts` `aes.ts` -- 移植位运算、SM3、AES-CTR 基元 -- 后续算法共用。
+- [x] `src/hongguo/sign/f13.ts` `medusa.ts` `medusa_v5.ts` -- 移植 medusa v5 的输入构造、16 变体择优与设备布局 -- 六个头中最复杂的一支。
+- [x] `src/hongguo/sign/gorgon.ts` `helios.ts` `ladon.ts` -- 移植其余三支 -- 组合成完整头集。
+- [x] `src/hongguo/sign/request.ts` `playback.ts` `index.ts` -- SignGET/SignPOST/PlaybackV5 + 对外 API `signHeaders()` -- 浏览器调用入口。
+- [x] `src/hongguo/sign/vectors.test.ts` + `testdata/vectors.json` -- 逐字节向量回归与择优/缺省随机用例 -- 验收证明。
 
 **Acceptance Criteria:**
 
@@ -69,7 +69,43 @@ context:
 
 ## Implementation Notes
 
-（实现时记录：向量生成命令、移植踩坑、与 Go 的差异。）
+### 向量生成
+
+参考实现在 `/tmp/ohg-spike/repo`（openhongguo，Apache-2.0），生成器是 `cmd/signvec/main.go`：
+
+```
+cd /tmp/ohg-spike/repo && PATH=/usr/local/go/bin:$PATH go run ./cmd/signvec > /tmp/ohg-spike/vectors.json
+cp /tmp/ohg-spike/vectors.json src/hongguo/sign/testdata/vectors.json
+```
+
+Go 侧的进程环境、字段 15 计数器与 `rand()` 都来自 `time.Now()` / `crypto/rand`，原样跑两次不会得到同一份 x-medusa。因此同一目录下加了一个只给生成器用的 `vecpin.go`（`PinVectorEnv` / `PinVectorCount` / `PinVectorNonces`），在 `processMedusaEnv`、`nextMedusaCount`、`randUint32` 三个入口前读固定值；算法本身没有改动，被钉住的都是 SDK 本来会观测到的输入。设备字段不钉在环境里——它由请求查询的 `device_type` 与 `device_id` 派生的 SHA-256 决定，这样向量也能覆盖两条设备布局路径。
+
+向量共 5 组：模拟器布局 GET（`_rticket` 偏 14）、真机布局 GET（偏 5）、带 body 的 POST（偏 3）、播放 v5（偏 9）、带真 x-argus/x-ladon 的 playback POST（偏 29）。设备 id 用合成的 16 位数字，不写抓包得到的真实设备标识。每次调用 `go run` 前先扫描一个偏移非零的毫秒时间点，确保择优循环真的被走了一遍。
+
+### 移植踩坑
+
+- **JS 位运算的 32 位回绕**：`ts << 1` 对 1.7e9 会变成负数。argus bean 的字段 12 必须是 `(ts << 1) >>> 0`，varint 要用取模算术而不是 `&`（值会超过 2^31）。
+- **sha256 的固定长度偏移差一位**：写到 `padded.length - 5` 而不是 `- 4`，空串恰好仍然正确，`"abc"` 与设备哈希全错。
+- **float32 的 1 ULP**：Go 的 `0.35 + float32(x)/1000` 先把 `0.35` 舍入成 float32 再加；TS 若在 double 里相加再 `Math.fround`，设备块字段 19 会差最后一位，x-medusa 随之不同。所有设备字段都改成先 `f32` 常量、再 `f32` 相加。
+- **AES S 盒**：用 GF(2^8) 幂表求逆再仿射变换生成（曾用另一套 `p = p*3` 递推写法，进入死循环、模块加载即挂住）。标准 AES 与 FIPS-197 向量对照，Simon/Ladon/AES 另用两条独立开源实现的公开向量对照。
+- **xmxor / gorgon 的字节运算**：Go 的 `byte` 运算处处回绕，TS 里每个中间结果都要 `& 0xff`；x-gorgon 的 KSA 是单向覆盖（不是标准 swap），PRGA 的 `i` 先自增、下标用 `2*y`，照抄即可。
+
+### 与 Go 的差异
+
+- Go 在 256 次 `_rticket` 试探都落空时**静默**用一个无效摘要继续签名；这里按 plan 抛错。
+- `aes.go` 的普通路径（`newAESV3` + `encrypt`）在参考实现里没有任何调用点（只有播放 v5 的改造轮函数在用），因此未移植；只保留 v5 的 S 盒、行序与位映射。
+- Go 用 `fmt.Sprintf` + `strconv.Quote` 拼字段 24 的 JSON；这里用 `JSON.stringify`，值全是 ASCII 数字与 `|`，输出逐字节相同。
+- `processMedusaEnv` 的 PID/PPID 在 Go 里来自 `time.Now().UnixNano()`；浏览器拿不到进程信息，用 `crypto.getRandomValues` 取等范围的值，真机验收只看可接受性。
+
+### 实现结果（2026-12-05）
+
+- `npx vitest run src/hongguo/sign/vectors.test.ts`：15 项全过。5 组向量 query + 全部头逐字节相同；`_rticket` 偏移与生成器一致（14 / 5 / 3 / 9 / 29），偏移 >0 的用例在 `ticketAttempts: 1` 时按预期抛错；缺省熵两次签名不同；`crypto` 被抽掉时抛错；真机布局计数器逐次推进、钉死后可复现；另附 SM3 / MD5 / Ladon / Argus 的独立金向量。
+- `npm test`：103 个文件 / 1936 项全过。
+- `npm run build`：通过，`dist/bundle.js` 仍是单文件 UMD（527 KB / gzip 160 KB）。当前没有任何入口 import 签名器，rollup 把它整棵摇掉了，体积未变。
+- 真机验收（本机 `profile.json` 不入库，经现有阿里云 CORS 代理）：
+  - `GET /reading/bookapi/search/tab/v`（`query=全球死考`）→ 200、`code:0`、7 个 `search_tabs`、108 KB。
+  - `POST /novel/player/video_detail/v1/`（`{"series_id":"7697459724635098174"}`，带 `x-ss-stub`）→ 200、`code:0`、474 KB `video_data`。
+  - 复跑脚本在 `/tmp/ohg-spike/`（`live.ts` / `live_post.ts`），不入库。
 
 ## Design Notes
 
