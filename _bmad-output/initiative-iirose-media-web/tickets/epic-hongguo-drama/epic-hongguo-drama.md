@@ -75,3 +75,6 @@ risk: high
 - Assumption: 宿站播放器可播放红果直链的媒体形态（HLS / MP4）；若摸底发现为加密流或 DRM，本 epic 范围需降级并由维护者重新拍板。
 - Decision: 2026-12-01 路线拍板：**投入逆向 App 签名**。Web 路线实测只够「取播放直链」（无签名），搜索被 `msToken`+`a_bogus` 的 JS 签名挡住、登录后仍只给 3–4 集预览，因此「搜索 + 全剧集」只能走 App 签名。签名头为 `x-ladon` / `x-khronos` / `x-argus` / `x-gorgon` / `x-helios` / `x-medusa`（`libmetasec_ml.so`），属字节 Argus/Gorgon 家族。
 - Decision: 2026-12-04 14.5 路线拍板为**纯解释器**（把 VM 语义重写成可移植代码），不转「浏览器内跑原生 .so」，也不停在做服务端签名；token 不作为限制条件，连续推进到独立实现产出正确签名。据此 14.5 的任务队列改为继续解「调用方栈被当数据区」这一层，而不是把剩余 0.055% 边缘指令当可选收尾。
+- Decision: 2026-12-05 引入外部参考 [openhongguo](https://github.com/beilunyang/openhongguo)（Apache-2.0）：它的 Go 内置签名器是 App 签名库（v04.10.03）的移植，带 `src/research` 逆向工具。评估结论：不能作为插件依赖直接使用——Node 版是面向 Node 的 Go/wasm 桥接，浏览器无官方支持；签名服务是自建服务端，违反 C2；且只覆盖匿名设备，不满足 R4/R5 的登录态与会员权益。
+- Decision: 2026-12-05 14.5 追加一个**对比 spike**（不改 14.2–14.4 的范围）：用 openhongguo 的 Go 签名输出，对照 `sign_offline.py` 与已对齐的解释器，六个头逐字节比对；结果决定 14.5 下一步走「移植其 Go 签名器到 TS」还是「继续解释器」。对比完成前 14.5 现有解释器工作暂停、保留为对照资产；其 plan 不在本轮改写，由下一次 build 按新范围重新规划。
+
