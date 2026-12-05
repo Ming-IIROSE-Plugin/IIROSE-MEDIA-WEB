@@ -176,21 +176,21 @@ export const deskSourceDots = {
   radio: "bg-[#4F7FD6]",
   /** 多源剧集：青绿，与网易云红、B 站粉、电台蓝区分开。 */
   multi: "bg-[#2E9A86]",
-  /** 红果短剧：品牌红，比网易云的朱红更亮一档。 */
-  hongguo: "bg-[#FF3B30]",
 } as const;
 
 /**
  * 输入光标跟随来源品牌色（与 7px 圆点同色）：搜索栏的输入区属于当前来源，
  * 光标是「现在在搜哪个平台」的最小提示；没有来源色（收藏的「全部」）时退回 `deskCaret`。
  */
-export const deskSourceCarets = {
+export const deskSourceCarets: Record<
+  "netease" | "bilibili" | "radio" | "multi",
+  string
+> = {
   netease: "caret-[#D7371F]",
   bilibili: "caret-[#E1608C]",
   radio: "caret-[#4F7FD6]",
   multi: "caret-[#2E9A86]",
-  hongguo: "caret-[#FF3B30]",
-} as const;
+};
 
 export type DeskSourceKey = keyof typeof deskSourceDots;
 

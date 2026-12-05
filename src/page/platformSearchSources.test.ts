@@ -26,7 +26,6 @@ describe("平台检索描述表", () => {
     expect(PLATFORM_SEARCH_SOURCES[1].map((s) => s.title)).toEqual([
       "哔哩哔哩",
       "多源剧集",
-      "红果短剧",
     ]);
     expect(PLATFORM_SEARCH_SOURCES[2].map((s) => s.title)).toEqual(["电台"]);
     expect(PLATFORM_SEARCH_SOURCES[3].map((s) => s.title)).toEqual([
@@ -40,11 +39,10 @@ describe("平台检索描述表", () => {
     ]);
   });
 
-  it("音乐四范围与视频各来源的范围保持原顺序", () => {
+  it("音乐四范围与视频三范围保持原顺序", () => {
     expect(rangesOf(0, 0)).toEqual(["单曲", "专辑", "歌单", "MV"]);
     expect(rangesOf(1, 0)).toEqual(["推荐", "视频", "直播"]);
     expect(rangesOf(1, 1)).toEqual(["U库资源网", "非凡资源", "最大资源网"]);
-    expect(rangesOf(1, 2)).toEqual(["短剧"]);
   });
 
   it("收藏是三来源 × 四范围，且页大小跟随收藏设置", () => {
@@ -72,12 +70,11 @@ describe("平台检索描述表", () => {
     expect(ranges[ranges.length - 1].phoneOnly).toBe(true);
   });
 
-  it("只有需要关键词的范围标 search", () => {
+  it("只有音乐与哔哩哔哩在「单曲/视频」这类范围上标 search", () => {
     const searchFlags = (row: number, source: number) =>
       PLATFORM_SEARCH_SOURCES[row][source].ranges.map((r) => !!r.search);
     expect(searchFlags(0, 0)).toEqual([true, true, true, true]);
     expect(searchFlags(1, 0)).toEqual([false, true, true]);
-    expect(searchFlags(1, 2)).toEqual([true]);
   });
 
   it("每个范围只声明一族取数动作", () => {
@@ -90,20 +87,12 @@ describe("平台检索描述表", () => {
         }
   });
 
-  it("来源圆点只出现在真有品牌来源的地方", () => {
+  it("来源圆点只出现在真有品牌来源的三处", () => {
     const keys = PLATFORM_SEARCH_SOURCES.flatMap((row) =>
       row.map((source) => source.sourceKey),
     ).filter(Boolean);
     expect(keys.sort()).toEqual(
-      [
-        "bilibili",
-        "bilibili",
-        "hongguo",
-        "multi",
-        "netease",
-        "netease",
-        "radio",
-      ].sort(),
+      ["bilibili", "bilibili", "multi", "netease", "netease", "radio"].sort(),
     );
   });
 });
