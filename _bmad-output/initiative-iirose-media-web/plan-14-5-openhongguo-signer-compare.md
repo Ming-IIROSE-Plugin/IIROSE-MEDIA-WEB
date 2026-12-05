@@ -3,7 +3,7 @@ title: "openhongguo Go 签名与 libmetasec 离线签名逐字节对比"
 type: chore
 ticket: "5"
 created: "2026-12-05"
-status: built
+status: in-progress
 baseline_revision: ""
 route: oneshot
 route_source: auto
@@ -24,6 +24,19 @@ context: []
 **Approach:** 用 Node 版 openhongguo 的自定义 `transport` 截获一次真实签名请求（不发出网络请求），把同一 URL/请求体喂给 `sign_offline.py`，逐字节比较 `X-Gorgon`、`X-Argus`、`X-Helios`、`X-Medusa`、`X-Khronos`、`X-Ladon`。
 
 </frozen-after-approval>
+
+**第二轮（熵/配置对齐）**
+
+- 给 `emul.py` 加了 `EMU_RAND`/`EMU_PID` 覆盖、`sign_probe.py` 加了 `EMU_VERSION` 覆盖（默认值不变）。
+- 把两侧随机都设为 1、`EMU_PID=10001` 后：**X-Helios 变为逐字节相同**
+  （`AQAAACA2QFxmRoHYYPQv+uCpG6I8IaH4XoDCfRH2rdp9VPk7`），X-Argus/X-Khronos 仍相同。
+- 改 `EMU_VERSION`（`v04.10.03.04-bugfix` ↔ `7.4.7.32`）**不改变任何头**，说明该字段不参与签名。
+- 决定性发现：把请求的 `User-Agent` 从 `com.phoenix.read/7.4.7.32` 改成 `x/y`，**X-Gorgon 与 X-Ladon 都变了**
+  （Gorgon `8404a088…d3f` → `84046088…608c`，Ladon `511YSg==` → `511qSg==`）。
+  即 `.so` 的签名把请求头（至少 UA）作为输入；而 openhongguo 的 `SignGET/SignPOST` 只接收 query/body，没有请求头参数。
+- 结论：两侧**签的输入集不同**，Gorgon/Ladon/Medusa 的逐字节相等在不改 Go 侧输入的情况下不可能达成；
+  Helios 的相等只说明该算法在相同随机下一致。
+
 
 ## Implementation Notes
 
