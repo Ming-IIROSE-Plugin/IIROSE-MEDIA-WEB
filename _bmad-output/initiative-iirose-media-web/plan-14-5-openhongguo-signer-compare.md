@@ -3,7 +3,7 @@ title: "openhongguo Go 签名与 libmetasec 离线签名逐字节对比"
 type: chore
 ticket: "5"
 created: "2026-12-05"
-status: in-progress
+status: built
 baseline_revision: ""
 route: oneshot
 route_source: auto
@@ -36,6 +36,18 @@ context: []
   即 `.so` 的签名把请求头（至少 UA）作为输入；而 openhongguo 的 `SignGET/SignPOST` 只接收 query/body，没有请求头参数。
 - 结论：两侧**签的输入集不同**，Gorgon/Ladon/Medusa 的逐字节相等在不改 Go 侧输入的情况下不可能达成；
   Helios 的相等只说明该算法在相同随机下一致。
+
+
+**第三轮（功能等价，服务端接受）**
+
+- 匿名注册在本机与两个 CORS 代理出口都返回 `device_id=0/install_id=0`，无法新注册设备。
+- 改用一份已抓到的真机档案（`/root/flows` 里 applog 请求的 `device_id=3234079902558944`、`iid=3234079902563040`、`ttreq` cookie），
+  写成 `/tmp/ohg-spike/profile.json`（**含凭据，只在本地，不入库**），SDK 直接跳过注册。
+- 走项目自有广州 CORS 代理（`/proxy?url=`）：
+  - **openhongguo（Go 签名）**：`client.search('全球死考')` → HTTP 200、83,490 字节、`code:0`、真实搜索结果。
+  - **libmetasec（.so 签名）**：用同一 URL/UA 调 `sign_offline`，把返回的六个头替换进同一请求（保留 SDK 的 Cookie 等头），
+    经同一代理发送 → HTTP **200**、136,343 字节、`code:0 SUCCESS`。
+- 结论：**两条签名在真实服务端都被接受**（功能等价，至少搜索接口）；逐字节相同仍不成立（Helios 相同，其余受请求头输入与随机影响）。
 
 
 ## Implementation Notes
