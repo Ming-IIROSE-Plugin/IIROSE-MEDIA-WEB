@@ -129,7 +129,7 @@ export function signGet(
     nowMillis,
     deviceId,
     versionName,
-    null,
+    undefined,
     options,
   );
 }
@@ -141,7 +141,7 @@ export function signPost(
   nowMillis: number,
   deviceId: string,
   versionName: string,
-  body: Bytes,
+  body: Bytes | undefined,
   options: SignOptions = {},
 ): SignedRequest {
   return signRequest(
@@ -161,7 +161,7 @@ export function signRequest(
   nowMillis: number,
   deviceId: string,
   versionName: string,
-  body: Bytes | null,
+  body: Bytes | undefined,
   options: SignOptions = {},
 ): SignedRequest {
   void path;
@@ -219,7 +219,7 @@ export function signRequest(
     ),
     "x-tt-dt": "",
   };
-  if (body) {
+  if (body !== undefined) {
     headers["Content-Type"] = "application/json; charset=UTF-8";
     headers["x-ss-stub"] = hexUpper(md5(body));
   }

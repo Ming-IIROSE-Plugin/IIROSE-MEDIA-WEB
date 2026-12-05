@@ -234,7 +234,7 @@ export interface MedusaV5Input {
  */
 export function newMedusaV5Input(
   query: string,
-  body: Bytes | null,
+  body: Bytes | undefined,
   ts: number,
 ): { input: MedusaV5Input; supported: boolean } {
   const querySM3 = sm3(utf8(query));

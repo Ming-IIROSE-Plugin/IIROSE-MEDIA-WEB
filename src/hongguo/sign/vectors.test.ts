@@ -1,6 +1,14 @@
 import { createRequire } from "node:module";
+import f13VectorsRaw from "./testdata/f13_v5.txt?raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hexEncode, md5, utf8 } from "./prim";
+import { hexDecode, hexEncode, md5, readLe32, utf8 } from "./prim";
+import {
+  f13V5,
+  f13V5HeadMd5,
+  f13V5HeadSha,
+  f13V5Supported,
+  f13V5Tail,
+} from "./f13";
 import { sm3 } from "./sm3";
 import { argusHeader, signPlaybackPost, signPlaybackV5 } from "./playback";
 import { ladonHeader } from "./ladon";
@@ -207,6 +215,110 @@ describe("openhongguo 冻结向量", () => {
   });
 });
 
+describe("公开入口 signHeaders", () => {
+  it("GET 的 query 与六个头逐字节等于冻结向量", () => {
+    const vector = vectors.cases.find((c) => c.name === "get-device")!;
+    const got = signHeaders({
+      method: "GET",
+      path: "/reading/bookapi/search/tab/v",
+      pairs: vector.pairs,
+      nowMillis: vector.nowMillis,
+      deviceId: vector.deviceId,
+      versionName: vector.versionName,
+      options: optionsOf(vector),
+    });
+    expect(got.query).toBe(vector.query);
+    expect(got.headers).toEqual(vector.headers);
+    for (const name of [
+      "x-gorgon",
+      "x-argus",
+      "x-helios",
+      "x-medusa",
+      "x-khronos",
+      "x-ladon",
+    ]) {
+      expect(`${name}: ${got.headers[name]}`).toBe(
+        `${name}: ${vector.headers[name]}`,
+      );
+    }
+  });
+});
+
+describe("字段 13 的 16 个变体（libmetasec_ml.so 向量）", () => {
+  const lines = f13VectorsRaw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"));
+
+  it("支持判定只认变体 5 与 12，且向量覆盖全部 16 个变体", () => {
+    const seen = new Set<number>();
+    for (const line of lines) {
+      seen.add(Number(line.split(":")[1]));
+    }
+    expect(seen.size).toBe(16);
+    for (let variant = 0; variant < 16; variant++) {
+      expect(f13V5Supported(variant)).toBe(variant === 5 || variant === 12);
+    }
+  });
+
+  it("变体 5 与 12 的 head 与公共尾逐字节等于 SDK", () => {
+    let head5 = 0;
+    let head12 = 0;
+    let tails = 0;
+    for (const line of lines) {
+      const [rawHex, variantText, wantHex] = line.split(":");
+      const raw = hexDecode(rawHex);
+      const variant = Number(variantText);
+      const querySM3 = raw.slice(0, 32);
+      const bodyMD5 = raw.slice(32, 48);
+      const ts = readLe32(raw, 48);
+      const want = hexDecode(wantHex);
+
+      // 公共尾：所有变体都是同一套 APHash 变体加两处位修正。
+      expect(hexEncode(f13V5Tail(want.slice(0, 16)))).toBe(
+        hexEncode(want.slice(16)),
+      );
+      tails++;
+      if (variant === 5) {
+        expect(hexEncode(f13V5HeadMd5(querySM3, bodyMD5, ts))).toBe(
+          hexEncode(want.slice(0, 16)),
+        );
+        head5++;
+      } else if (variant === 12) {
+        expect(hexEncode(f13V5HeadSha(querySM3, bodyMD5, ts))).toBe(
+          hexEncode(want.slice(0, 16)),
+        );
+        head12++;
+      }
+    }
+    // 文件里变体 5 有 60 条、12 有 20 条。
+    expect(head5).toBeGreaterThanOrEqual(60);
+    expect(head12).toBeGreaterThanOrEqual(20);
+    expect(tails).toBeGreaterThanOrEqual(320);
+  });
+
+  it("f13V5 只在自己实现的变体上给出摘要", () => {
+    let supported = 0;
+    let rejected = 0;
+    for (const line of lines) {
+      const raw = hexDecode(line.split(":")[0]);
+      const querySM3 = raw.slice(0, 32);
+      const bodyMD5 = raw.slice(32, 48);
+      const ts = readLe32(raw, 48);
+      const result = f13V5(querySM3, bodyMD5, ts);
+      if (result.supported) {
+        supported++;
+        expect(result.digest.length).toBe(20);
+      } else {
+        rejected++;
+        expect(hexEncode(result.digest)).toBe(hexEncode(new Uint8Array(20)));
+      }
+    }
+    expect(supported).toBeGreaterThan(0);
+    expect(rejected).toBeGreaterThan(0);
+  });
+});
+
 describe("算法择优与随机源", () => {
   const deviceCase = vectors.cases.find((c) => c.name === "get-device")!;
 
@@ -235,8 +347,9 @@ describe("算法择优与随机源", () => {
     const second = signHeaders(base);
     expect(Object.keys(first.headers).length).toBeGreaterThan(10);
     expect(first.headers["x-medusa"].length).toBeGreaterThan(64);
+    // x-gorgon 的随机只有 16 位，同一查询/时间下 1/65536 会撞；这里只断言
+    // 必定的那一个（真机布局的计数器逐次推进）。
     expect(first.headers["x-medusa"]).not.toBe(second.headers["x-medusa"]);
-    expect(first.headers["x-gorgon"]).not.toBe(second.headers["x-gorgon"]);
   });
 
   it("宿主没有 crypto 时抛错而不是退回 Math.random", () => {

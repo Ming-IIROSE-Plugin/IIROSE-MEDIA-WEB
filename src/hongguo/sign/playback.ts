@@ -175,21 +175,23 @@ export function signPlaybackPost(
   nowMillis: number,
   deviceId: string,
   versionName: string,
-  body: Bytes,
+  body: Bytes | undefined,
   options: SignOptions = {},
 ): SignedRequest {
+  // 空的 body 视为没有 body：Go 的播放取链用 len(body) > 0 决定要不要算 MD5。
+  const present = body !== undefined && body.length > 0 ? body : undefined;
   const { query, headers } = signRequest(
     path,
     pairs,
     nowMillis,
     deviceId,
     versionName,
-    body,
+    present,
     options,
   );
   // signRequest 可能为了让字段 13 落地而把时间戳挪了几毫秒，回读实际值。
   const ts = Number(headers["x-khronos"]);
-  const bodyMD5 = body ? md5(body) : new Uint8Array(16);
+  const bodyMD5 = present ? md5(present) : new Uint8Array(16);
   const aid = playbackAid(query);
   const nonces = options.nonces ?? [randomUint32(), randomUint32()];
   headers["x-argus"] = argusHeader(
@@ -208,16 +210,17 @@ export function signPlaybackPost(
 
 /**
  * `PlaybackV5Signer.Sign`：查询串不加 ts，`_rticket` 原位填值（保持客户端参数
- * 顺序），返回 x-khronos / x-helios / x-medusa 与 body 相关三个头。
+ * 顺序），返回 x-khronos / x-helios / x-medusa 与 body 相关的两个头。
  */
 export function signPlaybackV5(
   pairs: readonly Pair[],
   nowMillis: number,
-  body: Bytes,
+  body: Bytes | undefined,
   options: SignOptions = {},
 ): SignedRequest {
   const ts = Math.floor(nowMillis / 1000) >>> 0;
-  const bodyMD5 = md5(body);
+  const present = body !== undefined && body.length > 0 ? body : undefined;
+  const bodyMD5 = present ? md5(present) : new Uint8Array(16);
   const withTicket: Pair[] = [...pairs];
   let slot = withTicket.findIndex(([key]) => key === "_rticket");
   if (slot < 0) {
@@ -229,7 +232,7 @@ export function signPlaybackV5(
     const copy: Pair[] = withTicket.map((pair) => [pair[0], pair[1]] as Pair);
     copy[slot] = ["_rticket", String(nowMillis + offset)];
     const query = encodeQuery(copy);
-    const parsed = newMedusaV5Input(query, body, ts);
+    const parsed = newMedusaV5Input(query, present, ts);
     if (!parsed.supported) continue;
 
     const entropy = options.entropy ?? drawEntropy(nowMillis);
@@ -237,7 +240,6 @@ export function signPlaybackV5(
     const env = requestMedusaEnv(query, deviceId, options, nowMillis);
     const count = env.device ? (options.medusaCount ?? nextMedusaCount()) : 0;
     const headers: Record<string, string> = {
-      "Content-Type": "application/json; charset=utf-8",
       "x-helios": heliosV5(ts, entropy.heliosRandom),
       "x-khronos": String(ts),
       "x-medusa": assembleMedusaV5(
@@ -247,8 +249,11 @@ export function signPlaybackV5(
         medusaRandomOf(entropy),
         count,
       ),
-      "x-ss-stub": hexUpper(bodyMD5),
     };
+    if (present) {
+      headers["Content-Type"] = "application/json; charset=utf-8";
+      headers["x-ss-stub"] = hexUpper(bodyMD5);
+    }
     return { query, headers };
   }
   throw new Error("hongguo sign: playback V5 signing branch unavailable");

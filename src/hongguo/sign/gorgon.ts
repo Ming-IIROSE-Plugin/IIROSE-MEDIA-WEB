@@ -33,7 +33,7 @@ export function rc4Gorgon(data: Bytes, key: Bytes): Bytes {
 /** `xGorgonFlags`：query 与 body 的 MD5、SDK 版本、khronos 与 flags 一起进密文。 */
 export function xGorgonFlags(
   query: string,
-  body: Bytes | null,
+  body: Bytes | undefined,
   khronos: number,
   random: number,
   flags: Bytes,

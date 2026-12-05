@@ -28,9 +28,13 @@ export interface SignHeadersInput {
   pairs: readonly Pair[];
   /** 毫秒时间戳；缺省用当前时间。 */
   nowMillis?: number;
+  /**
+   * 设备 id。必须与 `pairs` 里的 `device_id` 一致：x-medusa 的字段用它，
+   * 设备布局则从查询串读型号后按同一个 id 派生。
+   */
   deviceId: string;
   versionName: string;
-  /** POST 的 body；GET 不传。字符串按 UTF-8 编码后签名。 */
+  /** POST 的 body；GET 不传。字符串按 UTF-8 编码后签名；不传表示没有 body。 */
   body?: string | Bytes;
   options?: SignOptions;
 }
@@ -47,10 +51,7 @@ export function signHeaders(input: SignHeadersInput): SignedRequest {
       input.options,
     );
   }
-  const body =
-    typeof input.body === "string"
-      ? utf8(input.body)
-      : (input.body ?? new Uint8Array(0));
+  const body = typeof input.body === "string" ? utf8(input.body) : input.body;
   return signPost(
     input.path,
     input.pairs,
@@ -62,9 +63,22 @@ export function signHeaders(input: SignHeadersInput): SignedRequest {
   );
 }
 
-/** 播放取链（v04.10.03）：body 必须是实际发送的字节。 */
+/**
+ * 播放取链（v04.10.03）：body 必须是实际发送的字节（空字节串等同没有 body）。
+ *
+ * 设备 id 只有一个来源：`pairs` 里的 `device_id`。签名器从查询串读它派生设备
+ * 布局，所以这里不另收一个参数。
+ */
+export interface SignPlaybackV5Input {
+  /** 必须包含 `device_id`（以及 `device_type`/`device_brand`/`os_version`）：x-medusa 的设备从查询串读。 */
+  pairs: readonly Pair[];
+  nowMillis?: number;
+  body?: string | Bytes;
+  options?: SignOptions;
+}
+
 export function signHeadersPlaybackV5(
-  input: Omit<SignHeadersInput, "method" | "body"> & { body: string | Bytes },
+  input: SignPlaybackV5Input,
 ): SignedRequest {
   const body = typeof input.body === "string" ? utf8(input.body) : input.body;
   return signPlaybackV5(

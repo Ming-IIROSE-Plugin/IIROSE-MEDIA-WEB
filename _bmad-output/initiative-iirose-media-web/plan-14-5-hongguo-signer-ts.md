@@ -3,14 +3,14 @@ title: "红果签名器 TS 移植（源自 openhongguo 的 Go 实现）"
 type: feature
 ticket: "5"
 created: "2026-12-05"
-status: in-progress
+status: in-review
 baseline_revision: "25df6920fad0cc1453d3c30cd3855f01270a3bc7"
 route: full
 route_source: auto
 risk: high
 review: ""
 review_source: ""
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context:
   - AGENTS.md
@@ -63,7 +63,7 @@ context:
 **Acceptance Criteria:**
 
 - Given 固定向量输入, when 在 TS 调 `signHeaders`, then query 与六个头逐字节等于参考向量（GET、POST、播放各至少 1 组）。
-- Given 参考请求需要 `_rticket` 偏移, when 签名, then 偏移量 ≤256 且结果与参考一致；找不到变体时抛错。
+- Given 参考请求需要 `_rticket` 偏移, when 签名, then 偏移量 ≤256（GET/POST）/ ≤1024（播放 v5），且结果与参考一致；找不到变体时抛错。
 - Given 真机档案, when 用 TS 签名经现有 CORS 代理请求 `/reading/bookapi/search/tab/v`, then 200 且 `code:0`、非空结果。
 - Given 仓库, when `npm test` 与 `npm run build`, then 全绿且产物仍为单文件 UMD。
 
@@ -89,7 +89,8 @@ Go 侧的进程环境、字段 15 计数器与 `rand()` 都来自 `time.Now()` /
 对外 API：
 
 - `signHeaders({ method, path, pairs, nowMillis?, deviceId, versionName, body?, options? })` → `{ query, headers }`，GET/POST 走同一入口；
-- `signHeadersPlaybackV5(...)` 与 `signHeadersPlaybackPost(...)`：播放取链的两条路径；
+- `signHeadersPlaybackV5(...)` 与 `signHeadersPlaybackPost(...)`：播放取链的两条路径。V5 不收 deviceId / versionName / path——设备 id 只有 `pairs` 里那一个来源；
+- `body` 不传 = 没有 body（摘要全零、不发 body 相关头）；空字节串在播放路径上按没有 body 处理，通用 POST 仍按「有 body」签（与 Go 的 `body != nil` 一致）；
 - `options` 里的 `entropy` / `env` / `medusaCount` / `nonces` / `ticketAttempts` 只给测试与回放用，生产调用不传。
 
 ### 移植踩坑
