@@ -82,6 +82,16 @@ Go 侧的进程环境、字段 15 计数器与 `rand()` 都来自 `time.Now()` /
 
 向量共 5 组：模拟器布局 GET（`_rticket` 偏 14）、真机布局 GET（偏 5）、带 body 的 POST（偏 3）、播放 v5（偏 9）、带真 x-argus/x-ladon 的 playback POST（偏 29）。设备 id 用合成的 16 位数字，不写抓包得到的真实设备标识。每次调用 `go run` 前先扫描一个偏移非零的毫秒时间点，确保择优循环真的被走了一遍。
 
+### 代码布局
+
+按 Go 文件一一对应，两处合并：`proto.go` 的 protobuf 编码并进了 `prim.ts`（与 `prim.go` 同一批位运算基元）；`medusa_v5.go` 与 `medusa_device.go` 并进 `medusa.ts`（消息、设备布局与线格式加密都是同一支）。argus 信封在 `playback.ts`（`playback.go` 的 `argusHeader` 与 Simon 轮函数），x-ladon 单独在 `ladon.ts`。
+
+对外 API：
+
+- `signHeaders({ method, path, pairs, nowMillis?, deviceId, versionName, body?, options? })` → `{ query, headers }`，GET/POST 走同一入口；
+- `signHeadersPlaybackV5(...)` 与 `signHeadersPlaybackPost(...)`：播放取链的两条路径；
+- `options` 里的 `entropy` / `env` / `medusaCount` / `nonces` / `ticketAttempts` 只给测试与回放用，生产调用不传。
+
 ### 移植踩坑
 
 - **JS 位运算的 32 位回绕**：`ts << 1` 对 1.7e9 会变成负数。argus bean 的字段 12 必须是 `(ts << 1) >>> 0`，varint 要用取模算术而不是 `&`（值会超过 2^31）。
