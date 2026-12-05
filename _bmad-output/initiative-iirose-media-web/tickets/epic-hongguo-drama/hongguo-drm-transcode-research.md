@@ -43,3 +43,29 @@ ffmpeg -y -i /tmp/verify-hongguo/dec.mp4 -frames:v 1 /tmp/verify-hongguo/dec.png
 # 转码测速
 ffmpeg -y -decryption_key 195c21c7dd8de75cb71be08dfa4ae6f3 -i "$(cat /tmp/verify-hongguo/u360.txt)" -t 10 -c:v libx264 -preset veryfast -crf 23 -c:a aac -movflags +faststart /tmp/verify-hongguo/tr.mp4
 ```
+
+## 6. 「有没有无加密的来源」抽样（2026-12-05 追加）
+
+### 6.1 App 多剧抽样
+
+- 用 10 个关键词（全球死考/末世/霸总/重生/悬疑/穿越/复仇/战神/恋爱/萌宝）各取前 3 部，共 **23 部**（搜索里混入的话题标签会返回 101000，已跳过）。
+- 每部取第 1 集播放模型：**23/23 全部 `codec=bytevc1`、`protected=true`**（`payType` 均为 0 的免费剧也一样）。
+- 同一集 5 个清晰度共用同一 `spade_a`/`kid`；响应里没有 `hls`/`dash`/`m3u8` 字段（只有 mp4）。
+
+### 6.2 Web 侧（hongguoduanju.com）现状
+
+| 接口 | 结果 |
+| --- | --- |
+| `POST /api/video/protected/fallback-play-info?aid=8662` | `{"error":"public_fallback_unavailable"}`（2026-12-01 还能用，现已关闭） |
+| `POST /api/video/protected/play-info?aid=8662` | `{"error":"protected_playback_unavailable"}` |
+| `/api/video/play-info`、`/api/video/fallback-play-info`、`/api/video/v2/play-info` | 404 |
+| 首页 JS bundle | 只剩 `/api/search/result`、`/api/search/suggestion`，播放相关接口不在主包里 |
+
+### 6.3 App 老接口
+
+- `POST /novel/player/video_model/v1/`（`PlaybackBody`：`video_id` + `biz_param`）用正常签名请求 → **200 但空体**，等同不可用；只有 v5 的 `multi_video_model/player/v1` 有数据，且仍全加密。
+
+### 6.4 结论
+
+- **没有找到任何无加密来源**：App 现行接口对所有抽样剧集统一 CENC；Web 取链接口已被关闭；老接口空体。
+- 「像 B 站那样换接口」这条路在红果上不成立；要房间可播只剩「解密 + 转码 + 托管」服务端路线（见 §3–§5 的代价与冲突）。
