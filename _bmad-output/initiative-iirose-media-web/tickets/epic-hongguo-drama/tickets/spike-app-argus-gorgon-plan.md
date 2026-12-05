@@ -3,7 +3,7 @@ title: "Metasec VM 可移植实现（长期任务）"
 type: chore
 ticket: "5"
 created: "2026-12-03"
-status: in-progress
+status: dropped
 baseline_revision: "70b193c900036f0fe58abaf715b806a372476510"
 route: oneshot
 route_source: auto
