@@ -3,7 +3,7 @@ title: "红果签名器 TS 移植（源自 openhongguo 的 Go 实现）"
 type: feature
 ticket: "5"
 created: "2026-12-05"
-status: in-review
+status: built
 baseline_revision: "25df6920fad0cc1453d3c30cd3855f01270a3bc7"
 route: full
 route_source: auto
@@ -134,3 +134,16 @@ Go 侧的进程环境、字段 15 计数器与 `rand()` 都来自 `time.Now()` /
 **Manual checks (if no CLI):**
 
 - 用本地 `profile.json`（不入库）经 CORS 代理请求搜索接口，确认 200/`code:0`。
+
+## Review Triage Log
+
+- `high` / patch — 播放空 body 用 `md5("")` 而非全零摘要（`playback.ts`）。核实：`body` 是恒真的 `Uint8Array`，空 body 走 `md5(body)`。已修：`present = body.length > 0 ? body : undefined`，摘要与 `x-ss-stub`、字段 13 用同一 `present`；向量复跑通过。
+- `high` / patch — 「没有 body」无法表达、空字节串被当成有 body（`index.ts`/`request.ts`）。核实：`if (body)` 对空 `Uint8Array` 为真，会多发 `Content-Type`/`x-ss-stub` 并喂入 `md5("")`。已修：`body?: Bytes` 透传，判定改 `body !== undefined`，GET 传 `undefined`。
+- `medium` / intent_gap — 播放 v5 的 `_rticket` 上限 1024 与冻结矩阵的 256 冲突。核实属实，根因在冻结矩阵。人工决定：**播放保留 1024（与 Go 参考一致），矩阵与 AC 改为「GET/POST ≤256、播放 v5 ≤1024」**；已改写的冻结行见本文件。
+- `medium` / patch — V5 对外 API 声明了不参与签名的 `path/deviceId/versionName`，设备 id 有两个来源。已修：新增 `SignPlaybackV5Input` 只留 `pairs/nowMillis/body/options`，注释写明设备 id 唯一来源是查询串的 `device_id`。
+- `low` / patch — 缺省熵用例比较 `x-gorgon` 有 1/65536 偶发相等。已修：只断言 `x-medusa` 不同。
+- `medium` / patch — AC1 没有按原文经 `signHeaders` 做字节回归。已补：用 `signHeaders({method:"GET"})` 对 `get-device` 向量比对 query 与六个头。
+- `medium` / patch — 字段 13 的 16 变体支持判定与两个已实现变体无定向覆盖。已补：从参考仓库复制 `f13_v5.txt`（320 条）进 `testdata/`，断言 0–15 的支持集只有 5/12、变体 5（60 条）与 12（20 条）head 逐字节一致、公共尾全部校验。
+- `low` / reject — 计划文档称「设备字段参与 SHA-256 派生」。核实：这是计划文档的措辞问题，代码与 `medusa_device.go:63` 一致（只有 `device_id` 进摘要）；按规则「只涉及计划文档、不指向代码缺陷」驳回。
+- `low` / reject — 计划文档把 MD5 的 `-5` 偏移说成 SHA-256 问题。核实：同样是文档措辞，代码里 MD5 长度字在 `-8…-5`、SHA-256 在 `-4…-1`；不指向代码缺陷，驳回。
+- `low` / reject — AC3（真机 200/`code:0`）在仓库没有可复核证据。核实：计划把真机档案与 `live` 脚本明确排除在仓库外（凭据不入库），AC3 是 manual check，已由实现会话实际执行并记录；按计划范围驳回。
