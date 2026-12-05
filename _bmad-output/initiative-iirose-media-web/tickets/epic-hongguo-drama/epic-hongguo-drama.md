@@ -79,5 +79,7 @@ risk: high
 - Decision: 2026-12-05 14.5 追加一个**对比 spike**（不改 14.2–14.4 的范围）：用 openhongguo 的 Go 签名输出，对照 `sign_offline.py` 与已对齐的解释器，六个头逐字节比对；结果决定 14.5 下一步走「移植其 Go 签名器到 TS」还是「继续解释器」。对比完成前 14.5 现有解释器工作暂停、保留为对照资产；其 plan 不在本轮改写，由下一次 build 按新范围重新规划。
 - Decision: 2026-12-05 对比 spike 结论：功能等价成立（Go 签名与 `.so` 签名都被服务端接受：搜索接口 200/`code:0`），逐字节不成立（仅 Helios 相同；`.so` 的签名把请求头当输入，Go 签名器没有请求头参数）。**14.5 路线改为移植 openhongguo 的 Go 签名器（`internal/protocol/sign`）到 TS**，验收用服务端 200/`code:0`（搜索 + 播放），逐字节对账不再作为判据。openhongguo 只覆盖匿名设备，R4/R5 仍由本 epic 自行实现。
 - Decision: 2026-12-05 **现有解释器路线不再保留**（不作对照资产、不继续维护）：14.5 原解释器 plan 置为 dropped，相关脚本只留本机不再引用。
+- Decision: 2026-12-05 **红果短剧接入全部停止**：App 现行接口抽样 23/23 全为 CENC 加密 HEVC，宿站播放器不可播；Web 取链接口已关闭（`public_fallback_unavailable` / `protected_playback_unavailable`），老接口空体；第三方采集站（U库）虽有同名剧的无加密 HLS，但属转载/盗版源，有版权与 ToS 风险。epic-hongguo-drama 的 14.1–14.5 全部置为 dropped，不再投入。
+
 
 
