@@ -25,6 +25,7 @@
 - 分页结果编排在 `src/page/MainAppContainerServices/pagedLoader.ts`（`showPage` 命中缓存 / `showLocalList` 整表切片 / `loadPage` 翻页 + 票号）；`splitByPage` 全仓只有 `src/platforms/shared/splitByPage.ts` 一处。
 - 点歌台的「平台 → 范围 → 取数动作」集中在 `src/page/platformSearchSources.ts`（放在 page/ 而不是 platforms/：它依赖各平台的 Service，platforms 不该反向依赖 page）；`mainAppCategories.ts` 只做映射。
 - 平台层要弹选集面板时用 `src/platforms/episodePickerPort.ts` 的 `openEpisodePicker`，不要 import `page/components/episode-picker`；视图层在模块加载时用 `setEpisodePickerOpener` 注册实现。
+- **红果短剧（视频模式第三个来源）**：签名器在 `src/hongguo/sign/`（14.5 移植），匿名设备在 `src/hongguo/device.ts`（首次搜索时注册、存 `imwHongguoDevice`、被拒重置一次；注册体是二进制 tt-data 信封），接口层 `src/hongguo/api.ts`（搜索 / `video_detail` / V5 取链，全部经 `SendFetch.cors`），平台 `src/platforms/HongguoPlatform.ts`（卡片映射、选集面板、可播性判定），服务 `src/page/MainAppContainerServices/HongguoService.ts`（`pagedLoader`）。来源/范围只在 `platformSearchSources` 加一行（`sourceKey: "hongguo"`，圆点与光标在 `tokens.ts`）。
 - 云函数侧：前端入口 `cloud/cors-anywhere/app.js`（CORS 转发，含 412 重试）与 `cloud/bundle/app.js`（gzip 响应）都随仓库维护，分别用 `scripts/deploy_function_package.py` / `scripts/deploy_scf.py` 部署；文档见 `docs/deployment/tencent-cloud-functions.md`。
 - 浮窗（播放进度、收藏随机）共用 `src/page/components/floating-panel/` 的样式常量与无状态组件（外框、头部、按钮、拖动手柄、事件隔离）；改两窗外观时改这里，不要在单个浮窗里另写一套。
 - 外观令牌唯一来源是 `src/page/components/floating-panel/tokens.ts`（DESIGN.md frontmatter 的落地）：颜色导出**浅深成对的完整 Tailwind 类串**（如 `deskSheet = "bg-[#FBFAF7] imw-dark:bg-[#1C1A18]"`），另有字号/圆角/间距、`deskFocusRing`（2px ink 外圈 + 2px 间隔）与内联 SVG 图标 `DeskIcon`。组件只拼令牌，**不得裸写颜色 / `rgba(` / `themed*` / `accentVar`**；需要新颜色先加令牌。
@@ -74,6 +75,8 @@
 
 ## Known pitfalls
 
+- **红果内容是 CENC 加密的 HEVC**（mp4 里有 `encv` + `sinf`，`video_meta.codec_type` 是 `bytevc1/bytevc2`）：宿站播放器解不了，`pickPlayableStream` 直接判「不可播」并提示、不发报文——不要为了「能播」放宽这条判定（2026-12-05 抽样的四个剧全部 DRM）。
+- **红果设备注册体是二进制 tt-data 信封**：CORS 代理按文本读写会改写字节，服务端只回 `device_id=0`。注册体按 base64 交给代理（`bodyEncoding=base64`，`cloud/cors-anywhere/app.js` 已支持）；**旧版代理不认这个参数**，需要重新部署 Cors-Anywhere（广州 + 香港，`python3 scripts/deploy_function_package.py --name Cors-Anywhere --region …`）。播放取链改发**明文 JSON** body（服务端接受，不必 gzip），所以搜索 / 详情 / 取链在旧代理上即可用，只有首次注册要新代理。
 - 腾讯云 SCF 的函数 URL 网关会把请求头 `Accept-Encoding` 改写成 `identity`：按它协商压缩永远不命中，前端入口只能默认发 gzip（明文诊断用 `/bundle.js?plain=1`）。
 - B 站按 UA 分流且两个接口偏好相反：`x/web-interface/view` 用浏览器 UA 会 412、用 `curl/*` 正常；`wbi/search/type` 反过来。不要统一改 UA，代理只在真的吃到 412 时用 `curl/8.14.1` 重放一次（`cloud/cors-anywhere/app.js`）。
 - 云函数代码包只放实际用到的文件：`Cors-Anywhere` 历史上带着 8.2 MB 无用 `node_modules`（express/jade 等），清掉后包从 1.9 MB 降到 3.3 KB、冷启动明显变快。

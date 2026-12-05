@@ -161,7 +161,11 @@ describe("cloud/cors-anywhere/app.js", () => {
 
     upstreamA = http.createServer((req, res) => {
       let body = "";
-      req.on("data", (c) => (body += c));
+      const bodyBytes: Buffer[] = [];
+      req.on("data", (c) => {
+        body += c;
+        bodyBytes.push(Buffer.from(c));
+      });
       req.on("end", () => {
         seen.push({
           server: "A",
@@ -179,6 +183,24 @@ describe("cloud/cors-anywhere/app.js", () => {
       lastUpstreamSeen.headers = req.headers;
 
       const u = new URL(req.url || "/", "http://127.0.0.1");
+
+      // 二进制回显：把收到的原始字节按 base64 回给调用方（验证代理没有改写请求体）
+      if (u.pathname === "/binary-echo") {
+        req.on("end", () => {
+          const buffer = Buffer.concat(bodyBytes);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              length: buffer.length,
+              base64: buffer.toString("base64"),
+              url: req.url || "",
+              method: req.method,
+              contentLength: req.headers["content-length"] ?? null,
+            }),
+          );
+        });
+        return;
+      }
 
       if (u.pathname === "/media.mp4") {
         const total = 991017;
@@ -1063,6 +1085,65 @@ describe("cloud/cors-anywhere/app.js", () => {
       expect(res.status).toBe(200);
       expect(res.body.toString()).toBe("part1-part2");
       expect(res.headers["x-final-url"]).toBe(`${baseA}/slow/body`);
+    });
+  });
+
+  describe("二进制请求体（bodyEncoding=base64）", () => {
+    const payload = Buffer.from([
+      0x74, 0x63, 0x05, 0x10, 0x00, 0x00, 0xff, 0x00, 0x80, 0x81,
+    ]);
+
+    it("按 base64 收下、解码后原样交给上游，bodyEncoding 不并入上游 query", async () => {
+      const res = await sendRequest(
+        localProxy,
+        proxyPath(`${baseA}/binary-echo?foo=bar`, "&bodyEncoding=base64"),
+        { method: "POST", body: payload.toString("base64") },
+      );
+
+      expect(res.status).toBe(200);
+      const echoed = JSON.parse(res.body.toString()) as {
+        length: number;
+        base64: string;
+        url: string;
+        method: string;
+        contentLength: string | null;
+      };
+      expect(echoed.length).toBe(payload.length);
+      expect(echoed.base64).toBe(payload.toString("base64"));
+      expect(echoed.url).toBe("/binary-echo?foo=bar");
+      expect(echoed.url).not.toContain("bodyEncoding");
+      expect(echoed.method).toBe("POST");
+      // 代理本来就会丢掉 content-length（由上游按 chunked 自己算），这里只校验字节数
+      expect(echoed.contentLength).toBeNull();
+      expect(res.headers["x-final-url"]).toBe(`${baseA}/binary-echo?foo=bar`);
+    });
+
+    it("不带该参数时请求体仍按文本转发（原有行为不变）", async () => {
+      const res = await sendRequest(localProxy, proxyPath(`${baseA}/echo`), {
+        method: "POST",
+        body: "a=1&b=%E4%B8%AD",
+      });
+      expect(res.status).toBe(200);
+      await waitFor(() => seen.length === 1);
+      expect(seen[0].body).toBe("a=1&b=%E4%B8%AD");
+    });
+
+    it("非法 base64 / 不支持的编码回 400，上游收不到请求", async () => {
+      const bad = await sendRequest(
+        localProxy,
+        proxyPath(`${baseA}/binary-echo`, "&bodyEncoding=base64"),
+        { method: "POST", body: "not base64!!" },
+      );
+      expect(bad.status).toBe(400);
+      expect(bad.headers["access-control-allow-origin"]).toBe("*");
+
+      const unsupported = await sendRequest(
+        localProxy,
+        proxyPath(`${baseA}/binary-echo`, "&bodyEncoding=hex"),
+        { method: "POST", body: "00ff" },
+      );
+      expect(unsupported.status).toBe(400);
+      expect(seen).toEqual([]);
     });
   });
 

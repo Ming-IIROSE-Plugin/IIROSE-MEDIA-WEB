@@ -26,6 +26,12 @@
 // - 从发出第一跳到收到最终那一跳的响应头合计 20 秒（412 换 UA 重放也算在内），到点回 504；
 //   响应体仍按每跳 20 秒无数据超时。
 //
+// 改动记录（2026-12-05 · Epic 14.2 红果短剧）：
+// - POST 支持 `bodyEncoding=base64`：请求体按 base64 文本收下、解码成二进制再交给上游。
+//   浏览器只能经本代理出网，而红果的设备注册体与播放取链体是二进制信封 / gzip，
+//   代理按文本读写会改写字节（服务端只回 device_id=0 / 空响应）。该参数只在本函数内消费，
+//   **不会**并入上游 query；未带该参数的请求行为完全不变。
+//
 // 注意：B 站搜索对云函数出口 IP 有风控（v_voucher），这与本文件无关——登录态下才稳定。
 
 var __importDefault =
@@ -48,6 +54,9 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const BLOCKED_ERROR_CODE = "ERR_PROXY_BLOCKED";
 const DEFAULT_RANGE_FALLBACK_MAX_BYTES = 64 * 1024;
 const MAX_ALLOWED_MAX_BYTES = 4 * 1024 * 1024;
+// base64 请求体的解码后上限：目前的用途（设备注册信封、播放取链 gzip）都在 1KB 量级
+const MAX_BASE64_BODY_BYTES = 1024 * 1024;
+const BASE64_TEXT = /^[A-Za-z0-9+/]+={0,2}$/;
 const ALLOW_METHODS = "GET, HEAD, POST, OPTIONS";
 const EXPOSE_HEADERS =
   "X-Proxy-Set-Cookie, Content-Disposition, Content-Range, Content-Length, Accept-Ranges, X-Proxy-Content-Length, X-Proxy-Truncated, X-Final-Url";
@@ -198,6 +207,15 @@ function parseBody(req) {
   });
 }
 
+// base64 请求体：只接受规范写法（长度 4 的倍数、可选的 = 补位），解码后回编码一致才算成功。
+function decodeBase64Body(rawBody) {
+  const text = rawBody.replace(/\s+/g, "");
+  if (!text || text.length % 4 !== 0 || !BASE64_TEXT.test(text)) return null;
+  const buffer = Buffer.from(text, "base64");
+  if (buffer.length === 0 || buffer.length > MAX_BASE64_BODY_BYTES) return null;
+  return buffer.toString("base64") === text ? buffer : null;
+}
+
 // ================= helpers =================
 function buildCookie(cookieRaw) {
   if (!cookieRaw) return undefined;
@@ -307,10 +325,17 @@ async function handleRequest(req, res, policy) {
     const targetUrlRaw = urlObj.searchParams.get("url");
     const cookieRaw = urlObj.searchParams.get("cookie");
     const maxBytesRaw = urlObj.searchParams.get("maxBytes");
+    const bodyEncoding = urlObj.searchParams.get("bodyEncoding");
     if (!targetUrlRaw) {
       setCors(res);
       res.writeHead(400);
       res.end("Missing url param");
+      return;
+    }
+    if (bodyEncoding !== null && bodyEncoding !== "base64") {
+      setCors(res);
+      res.writeHead(400);
+      res.end("Unsupported bodyEncoding");
       return;
     }
 
@@ -335,12 +360,28 @@ async function handleRequest(req, res, policy) {
     const decodedCookie = buildCookie(cookieRaw);
     // ================= body =================
     let rawBody = "";
+    let rawBodyBuffer = null;
     if (method === "POST") {
       rawBody = await parseBody(req);
+      if (bodyEncoding === "base64") {
+        rawBodyBuffer = decodeBase64Body(rawBody);
+        if (!rawBodyBuffer) {
+          setCors(res);
+          res.writeHead(400);
+          res.end("Invalid base64 body");
+          return;
+        }
+      }
     }
     // ================= query merge（关键修复）=================
     for (const [key, value] of urlObj.searchParams.entries()) {
-      if (key === "url" || key === "cookie" || key === "maxBytes") continue;
+      if (
+        key === "url" ||
+        key === "cookie" ||
+        key === "maxBytes" ||
+        key === "bodyEncoding"
+      )
+        continue;
       parsedUrl.searchParams.set(key, value);
     }
     // ================= headers =================
@@ -373,9 +414,13 @@ async function handleRequest(req, res, policy) {
       forwardHeaders["Referer"] = "https://www.bilibili.com/";
     }
     // Host 每一跳按要连的地址重算（见 sendHop）
-    if (rawBody) {
+    if (rawBody && bodyEncoding !== "base64") {
       console.log("\n--- RAW BODY ---");
       console.log(rawBody);
+    } else if (rawBodyBuffer) {
+      console.log(
+        `\n--- RAW BODY (base64 decoded, ${rawBodyBuffer.length} bytes) ---`,
+      );
     }
 
     const sendError = (status, message) => {
@@ -390,9 +435,12 @@ async function handleRequest(req, res, policy) {
     // ================= request =================
     const handleResponse = (proxyRes, upstreamReq, finalUrl) => {
       const statusCode = proxyRes.statusCode || 500;
-      const noBody = method === "HEAD" || statusCode === 204 || statusCode === 304;
+      const noBody =
+        method === "HEAD" || statusCode === 204 || statusCode === 304;
       const upstreamContentLengthRaw = proxyRes.headers["content-length"];
-      const upstreamContentLength = parseContentLength(upstreamContentLengthRaw);
+      const upstreamContentLength = parseContentLength(
+        upstreamContentLengthRaw,
+      );
       const byteLimit = noBody
         ? null
         : requestedMaxBytes !== null
@@ -586,7 +634,9 @@ async function handleRequest(req, res, policy) {
           settle();
           sendProxyError(err.message);
         });
-        if (method === "POST") upstreamReq.write(rawBody);
+        if (method === "POST") {
+          upstreamReq.write(rawBodyBuffer !== null ? rawBodyBuffer : rawBody);
+        }
         upstreamReq.end();
       };
 
@@ -697,6 +747,8 @@ exports.createRequestHandler = createRequestHandler;
 exports.isBlockedAddress = isBlockedAddress;
 exports.DEFAULT_RANGE_FALLBACK_MAX_BYTES = DEFAULT_RANGE_FALLBACK_MAX_BYTES;
 exports.MAX_ALLOWED_MAX_BYTES = MAX_ALLOWED_MAX_BYTES;
+exports.MAX_BASE64_BODY_BYTES = MAX_BASE64_BODY_BYTES;
+exports.decodeBase64Body = decodeBase64Body;
 exports.ALLOW_METHODS = ALLOW_METHODS;
 exports.EXPOSE_HEADERS = EXPOSE_HEADERS;
 

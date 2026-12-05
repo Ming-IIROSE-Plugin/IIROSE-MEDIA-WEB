@@ -22,6 +22,7 @@ import {
 } from "./MainAppContainerServices/FavoritesService";
 import { NetEaseService } from "./MainAppContainerServices/NetEaseService";
 import { RadioService } from "./MainAppContainerServices/RadioService";
+import { HongguoService } from "./MainAppContainerServices/HongguoService";
 import { RecentService } from "./MainAppContainerServices/RecentService";
 import { SettingsService } from "./MainAppContainerServices/SettingsService";
 
@@ -203,6 +204,20 @@ const multiVideoSource: PlatformSearchSource = {
   })),
 };
 
+/** 1 视频·红果短剧：App 匿名接口（首次搜索时注册匿名设备），范围只有一个「短剧」。 */
+const hongguoSource: PlatformSearchSource = {
+  title: "红果短剧",
+  shortTitle: "红果",
+  sourceKey: "hongguo",
+  ranges: [
+    {
+      title: "短剧",
+      search: true,
+      page: (ctx, pageSize) => HongguoService.search(ctx, pageSize),
+    },
+  ],
+};
+
 /** 2 电台：沿用「无线电广播」平台，地区作范围。 */
 const radioSource: PlatformSearchSource = {
   title: "电台",
@@ -294,7 +309,7 @@ const aboutSource: PlatformSearchSource = {
  */
 const SOURCES_BY_MODE: Record<DeskModeId, readonly PlatformSearchSource[]> = {
   music: [neteaseSource],
-  video: [bilibiliSource, multiVideoSource],
+  video: [bilibiliSource, multiVideoSource, hongguoSource],
   radio: [radioSource],
   favorites: [
     favoriteSource("all", "全部", "全部"),
