@@ -25,6 +25,11 @@ export interface ContainerProbeOptions {
   corsProxy?: string;
   /** 是否提取内嵌封面字节（APIC / covr / PICTURE），默认 false，供 Entry 7 复用 */
   includeCover?: boolean;
+  /**
+   * 头读（直连或经代理）拿到 404 / 410 时回调，把状态码交给调用方判失效（Entry 9）。
+   * 续读、尾读不回调：它们在头读拿到 2xx 之后才发，请求的可能是跳转后的一次性地址。
+   */
+  onGone?: (status: 404 | 410) => void;
 }
 
 export interface ContainerParseOptions {
@@ -2297,6 +2302,8 @@ async function fetchSingleRange(params: {
   requirePartial: boolean;
   preferredTransport?: "direct" | "proxy";
   hintContentLength?: number;
+  /** 拿到 404 / 410 时回调（直连或经代理都算，416 不算）；只有头读传 */
+  onGone?: (status: 404 | 410) => void;
 }): Promise<RangeFetchResult | undefined> {
   const {
     url,
@@ -2307,6 +2314,7 @@ async function fetchSingleRange(params: {
     requirePartial,
     preferredTransport,
     hintContentLength,
+    onGone,
   } = params;
 
   const tryOne = async (
@@ -2334,8 +2342,10 @@ async function fetchSingleRange(params: {
 
     if (!res) return {};
 
-    if (res.status === 404 || res.status === 410 || res.status === 416) {
+    const status = res.status;
+    if (status === 404 || status === 410 || status === 416) {
       res.body?.cancel?.().catch(() => {});
+      if (status !== 416) onGone?.(status);
       return { stopFallback: true };
     }
 
@@ -2431,6 +2441,8 @@ export async function probeContainerMetadata(
       corsProxy,
       requirePartial: false,
       hintContentLength: options.contentLength,
+      // 只有头读交出 404 / 410；下面的续读、尾读都不传
+      onGone: options.onGone,
     });
 
     if (!head || controller.signal.aborted) {

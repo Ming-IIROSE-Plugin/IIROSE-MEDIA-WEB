@@ -32,6 +32,15 @@ export type DirectMediaFormat =
   | "audio"
   | "video";
 
+/**
+ * 房间里播不了、要在发送前拦下的原因（Entry 9）：
+ * - `cors`：HLS / FLV 直连被浏览器拦下、代理读得到，即源站没开跨域，宿站 hls.js / flv.js 读不到；
+ * - `gone`：带扩展名的直链读到 404 / 410，已失效。
+ */
+export type DirectMediaBlock =
+  | { reason: "cors" }
+  | { reason: "gone"; status: 404 | 410 };
+
 export interface DirectMediaProbeResult {
   isMedia: boolean;
   type?: "music" | "video";
@@ -51,6 +60,8 @@ export interface DirectMediaProbeResult {
   httpStatus?: number;
   /** 已拉取的 M3U8 文本（供下游 13.3 提取标题，零重复拉取） */
   m3u8Text?: string;
+  /** 有值时不发卡片和 `&1`，也不交还宿站，只提示点播者（此时 isMedia 为 false） */
+  blocked?: DirectMediaBlock;
 }
 
 const SHORT_LINK_HOSTS = new Set([
@@ -82,6 +93,11 @@ const UNSUPPORTED_MIME_FRAGMENTS = [
 
 function stripQueryAndHash(url: string): string {
   return url.split("?")[0].split("#")[0];
+}
+
+/** 已失效：只认 404 / 410（401 / 403 可能只是防盗链或签名过期） */
+function isGoneStatus(status: number | undefined): status is 404 | 410 {
+  return status === 404 || status === 410;
 }
 
 function parsePositiveInt(raw: string | null | undefined): number | undefined {
@@ -443,6 +459,45 @@ export class UrlExtractor {
   }
 
   /**
+   * FLV 发送前检查（Entry 9）：宿站 flv.js 要求源站开跨域。判定顺序：超时 → 失效 → 没开跨域；
+   * 返回 undefined 表示可以发出。检查通过就按 `duration: 0`、`isLive: false` 发出，不再跑 `<video>`
+   * 探测：浏览器的 `<video>` 不支持 FLV，探测只会失败、结果不变，却要多一次请求、多等一轮首字节，
+   * 网慢时两轮加起来会超出 8 秒预算。
+   */
+  private static async checkFlvPlayable(
+    url: string,
+    options: {
+      hasExplicitExt: boolean;
+      timeoutMs: number;
+      signal: AbortSignal;
+      corsProxy: string;
+    },
+  ): Promise<DirectMediaProbeResult | undefined> {
+    const reach = await ParseMediaMetaData.probeFlvReachability(url, {
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      corsProxy: options.corsProxy,
+    });
+    if (reach.timedOut || options.signal.aborted) {
+      return { isMedia: false, timedOut: true };
+    }
+    if (isGoneStatus(reach.httpStatus)) {
+      // 只有带扩展名的判失效；无扩展名的照旧交还宿站、不提示
+      return options.hasExplicitExt
+        ? {
+            isMedia: false,
+            httpStatus: reach.httpStatus,
+            blocked: { reason: "gone", status: reach.httpStatus },
+          }
+        : { isMedia: false, httpStatus: reach.httpStatus };
+    }
+    if (reach.corsBlocked) {
+      return { isMedia: false, blocked: { reason: "cors" } };
+    }
+    return undefined;
+  }
+
+  /**
    * 探测直链媒体类型与元数据（显式扩展名与无扩展名统一共享 8 秒总超时预算）
    */
   public static async probeDirectMedia(
@@ -504,11 +559,19 @@ export class UrlExtractor {
             signal: controller.signal,
             corsProxy: this.getCorsUrl(),
           });
+          // 判定顺序固定：超时 → 失效 → 没开跨域（既失效又没开跨域时只提示失效）
           if (meta.timedOut || controller.signal.aborted) {
             return { isMedia: false, timedOut: true };
           }
-          if (meta.httpStatus === 404 || meta.httpStatus === 410) {
-            return { isMedia: false, httpStatus: meta.httpStatus };
+          if (isGoneStatus(meta.httpStatus)) {
+            return {
+              isMedia: false,
+              httpStatus: meta.httpStatus,
+              blocked: { reason: "gone", status: meta.httpStatus },
+            };
+          }
+          if (meta.corsBlocked) {
+            return { isMedia: false, blocked: { reason: "cors" } };
           }
           return {
             isMedia: true,
@@ -518,6 +581,24 @@ export class UrlExtractor {
             playbackUrl,
             format: "m3u8",
             m3u8Text: meta.m3u8Text,
+          };
+        }
+
+        if (format === "flv") {
+          const stop = await this.checkFlvPlayable(url, {
+            hasExplicitExt: true,
+            timeoutMs: remainingMs(),
+            signal: controller.signal,
+            corsProxy: this.getCorsUrl(),
+          });
+          if (stop) return stop;
+          return {
+            isMedia: true,
+            type: "video",
+            duration: 0,
+            isLive: false,
+            playbackUrl,
+            format,
           };
         }
 
@@ -592,8 +673,12 @@ export class UrlExtractor {
         if (meta.timedOut || controller.signal.aborted) {
           return { isMedia: false, timedOut: true };
         }
-        if (meta.httpStatus === 404 || meta.httpStatus === 410) {
+        // 无扩展名读到 404 / 410 照旧交还宿站、不提示；只按没开跨域拦下
+        if (isGoneStatus(meta.httpStatus)) {
           return { isMedia: false, httpStatus: meta.httpStatus };
+        }
+        if (meta.corsBlocked) {
+          return { isMedia: false, blocked: { reason: "cors" } };
         }
         return {
           isMedia: true,
@@ -616,18 +701,18 @@ export class UrlExtractor {
           format: "flv",
           hasExplicitExt: false,
         });
-        const meta = await ParseMediaMetaData.probeVideoDuration(url, {
+        const stop = await this.checkFlvPlayable(url, {
+          hasExplicitExt: false,
           timeoutMs: remainingMs(),
           signal: controller.signal,
+          corsProxy: cors,
         });
-        if (meta.timedOut || controller.signal.aborted) {
-          return { isMedia: false, timedOut: true };
-        }
+        if (stop) return stop;
         return {
           isMedia: true,
           type: "video",
-          duration: meta.duration,
-          isLive: meta.isLive,
+          duration: 0,
+          isLive: false,
           playbackUrl,
           format: "flv",
           contentType,

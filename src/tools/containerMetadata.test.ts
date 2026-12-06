@@ -1557,3 +1557,244 @@ describe("probeContainerMetadata 受控 Range 拉取、截断、回退与尾读�
     expect(await pending).toBeUndefined();
   });
 });
+
+describe("Entry 9：只有头读把 404 / 410 交给 onGone", () => {
+  const PROXY = "https://scf.example.com/proxy?url=";
+  const proxyOf = (target: string, maxBytes: number) =>
+    `${PROXY}${encodeURIComponent(target)}&maxBytes=${maxBytes}`;
+  const blockedByBrowser = () => new TypeError("Failed to fetch");
+
+  /** 256 KiB 头：两帧 128 kbps MPEG、没有 ID3v2，缺标题歌手时会补读 128 B 尾 */
+  function mp3HeadWithoutTags(): Uint8Array {
+    const head = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    head.set(makeMpeg1L3Frame(128, 44100), 0);
+    head.set(makeMpeg1L3Frame(128, 44100), 417);
+    return head;
+  }
+
+  it("头读直连拿到 404 / 410：回调实际状态码一次、不再经代理，结果照旧是 undefined", async () => {
+    for (const status of [404, 410] as const) {
+      const onGone = vi.fn();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(makeStreamResponse(status, []).response);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const tags = await probeContainerMetadata(
+        "https://cdn.example.com/missing.mp3",
+        { format: "mp3", corsProxy: PROXY, onGone },
+      );
+
+      expect(tags, String(status)).toBeUndefined();
+      expect(onGone, String(status)).toHaveBeenCalledExactlyOnceWith(status);
+      expect(fetchMock, String(status)).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("头读经代理拿到 404 / 410 也算：直连被拦或直连拿到 403 之后", async () => {
+    const target = "https://nocors.example.com/movie.mp4";
+    for (const [direct, status] of [
+      ["reject", 404],
+      ["reject", 410],
+      [403, 410],
+    ] as const) {
+      const label = `${direct} → ${status}`;
+      const onGone = vi.fn();
+      const fetchMock = vi.fn();
+      if (direct === "reject") {
+        fetchMock.mockRejectedValueOnce(blockedByBrowser());
+      } else {
+        fetchMock.mockResolvedValueOnce(makeStreamResponse(direct, []).response);
+      }
+      fetchMock.mockResolvedValueOnce(makeStreamResponse(status, []).response);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const tags = await probeContainerMetadata(target, {
+        format: "mp4",
+        corsProxy: PROXY,
+        onGone,
+      });
+
+      expect(tags, label).toBeUndefined();
+      expect(onGone, label).toHaveBeenCalledExactlyOnceWith(status);
+      expect(fetchMock.mock.calls[1][0], label).toBe(
+        proxyOf(target, CONTAINER_HEAD_MAX_BYTES),
+      );
+    }
+  });
+
+  it("头读 416、403 / 5xx、直连与代理都 reject：都不回调", async () => {
+    const cases: Array<[string, () => ReturnType<typeof vi.fn>]> = [
+      [
+        "416",
+        () =>
+          vi.fn().mockResolvedValueOnce(makeStreamResponse(416, []).response),
+      ],
+      [
+        "403 → 403",
+        () =>
+          vi
+            .fn()
+            .mockResolvedValueOnce(makeStreamResponse(403, []).response)
+            .mockResolvedValueOnce(makeStreamResponse(403, []).response),
+      ],
+      [
+        "reject → 500",
+        () =>
+          vi
+            .fn()
+            .mockRejectedValueOnce(blockedByBrowser())
+            .mockResolvedValueOnce(makeStreamResponse(500, []).response),
+      ],
+      [
+        "reject → reject",
+        () =>
+          vi
+            .fn()
+            .mockRejectedValueOnce(blockedByBrowser())
+            .mockRejectedValueOnce(blockedByBrowser()),
+      ],
+    ];
+    for (const [label, makeFetch] of cases) {
+      const onGone = vi.fn();
+      vi.stubGlobal("fetch", makeFetch());
+      const tags = await probeContainerMetadata(
+        "https://cdn.example.com/a.flac",
+        { format: "flac", corsProxy: PROXY, onGone },
+      );
+      expect(tags, label).toBeUndefined();
+      expect(onGone, label).not.toHaveBeenCalled();
+    }
+  });
+
+  it("MP3 尾读打到跳转后的最终地址（直连 res.url / 代理 X-Final-Url）拿到 404 / 410：不回调，头读解析出的照常返回", async () => {
+    const original = "https://short.example.com/dl/abc123.mp3";
+    const finalUrl = "https://cdn2.example.com/signed/once.mp3?sig=1";
+    const totalSize = 4_000_000;
+    const headRange = `bytes 0-${CONTAINER_HEAD_MAX_BYTES - 1}/${totalSize}`;
+
+    for (const status of [404, 410]) {
+      // 直连跟随了跳转：尾读直接请求 res.url
+      const onGoneDirect = vi.fn();
+      const directFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          makeStreamResponse(
+            206,
+            [mp3HeadWithoutTags()],
+            { "Content-Range": headRange },
+            finalUrl,
+          ).response,
+        )
+        .mockResolvedValueOnce(makeStreamResponse(status, []).response);
+      vi.stubGlobal("fetch", directFetch);
+
+      const directTags = await probeContainerMetadata(original, {
+        format: "mp3",
+        corsProxy: PROXY,
+        onGone: onGoneDirect,
+      });
+      expect(directFetch, `direct ${status}`).toHaveBeenCalledTimes(2);
+      expect(directFetch.mock.calls[1][0], `direct ${status}`).toBe(finalUrl);
+      expect(onGoneDirect, `direct ${status}`).not.toHaveBeenCalled();
+      expect(directTags, `direct ${status}`).toMatchObject({ bitRate: 128 });
+
+      // 代理跟随了跳转：尾读经代理请求 X-Final-Url
+      const onGoneProxy = vi.fn();
+      const proxyFetch = vi
+        .fn()
+        .mockRejectedValueOnce(blockedByBrowser())
+        .mockResolvedValueOnce(
+          makeStreamResponse(206, [mp3HeadWithoutTags()], {
+            "Content-Range": headRange,
+            "X-Final-Url": finalUrl,
+          }).response,
+        )
+        .mockResolvedValueOnce(makeStreamResponse(status, []).response);
+      vi.stubGlobal("fetch", proxyFetch);
+
+      const proxyTags = await probeContainerMetadata(original, {
+        format: "mp3",
+        corsProxy: PROXY,
+        onGone: onGoneProxy,
+      });
+      expect(proxyFetch, `proxy ${status}`).toHaveBeenCalledTimes(3);
+      expect(proxyFetch.mock.calls[2][0], `proxy ${status}`).toBe(
+        proxyOf(finalUrl, ID3V1_TAIL_BYTES),
+      );
+      expect(onGoneProxy, `proxy ${status}`).not.toHaveBeenCalled();
+      expect(proxyTags, `proxy ${status}`).toMatchObject({ bitRate: 128 });
+    }
+  });
+
+  it("MP4 的三种补读（moov 跨界续读、超长 moov 尾段、moov 在文件尾）拿到 404 / 410：都不回调", async () => {
+    const ftyp = isoBox("ftyp", ascii("isom"), u32be(0));
+    const udta = isoBox(
+      "udta",
+      isoBox(
+        "meta",
+        u32be(0),
+        isoBox("ilst", makeIlstTextAtom("©nam", "片名")),
+      ),
+    );
+
+    // 1. moov 始于头部、跨出 256 KiB 不到 64 KiB：续读
+    const pad = isoBox(
+      "free",
+      new Uint8Array(CONTAINER_HEAD_MAX_BYTES - ftyp.byteLength - 128 - 8),
+    );
+    const crossMoov = isoBox(
+      "moov",
+      makeMvhdBox(95, 1000, 0),
+      isoBox("free", new Uint8Array(200)),
+      udta,
+    );
+    const crossFile = concatBytes(ftyp, pad, crossMoov);
+    const crossHead = crossFile.subarray(0, CONTAINER_HEAD_MAX_BYTES);
+
+    // 2. faststart 但 moov 超长（剩余 > 64 KiB）：补读 moov 最后 64 KiB
+    const largeMoovTotal = 360 * 1024;
+    const largeTotal = ftyp.byteLength + largeMoovTotal + 1_000_000;
+    const largeHead = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    largeHead.set(ftyp, 0);
+    largeHead.set(u32be(largeMoovTotal), ftyp.byteLength);
+    largeHead.set(ascii("moov"), ftyp.byteLength + 4);
+    largeHead.set(makeMvhdBox(248, 1000, 0), ftyp.byteLength + 8);
+
+    // 3. moov 在文件尾：尾读
+    const mdatPayload = 5_000_000;
+    const tailTotal = ftyp.byteLength + 16 + mdatPayload + 4096;
+    const tailHead = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    tailHead.set(ftyp, 0);
+    tailHead.set(isoLargeBox("mdat", mdatPayload), ftyp.byteLength);
+
+    const cases: Array<[string, Uint8Array, number]> = [
+      ["续读", crossHead, crossFile.byteLength],
+      ["超长 moov 尾段", largeHead, largeTotal],
+      ["moov 在文件尾", tailHead, tailTotal],
+    ];
+    for (const [label, head, total] of cases) {
+      for (const status of [404, 410]) {
+        const onGone = vi.fn();
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(
+            makeStreamResponse(206, [head], {
+              "Content-Range": `bytes 0-${CONTAINER_HEAD_MAX_BYTES - 1}/${total}`,
+            }).response,
+          )
+          .mockResolvedValueOnce(makeStreamResponse(status, []).response);
+        vi.stubGlobal("fetch", fetchMock);
+
+        await probeContainerMetadata("https://cdn.example.com/movie.mp4", {
+          format: "mp4",
+          corsProxy: PROXY,
+          onGone,
+        });
+
+        expect(fetchMock, `${label} ${status}`).toHaveBeenCalledTimes(2);
+        expect(onGone, `${label} ${status}`).not.toHaveBeenCalled();
+      }
+    }
+  });
+});

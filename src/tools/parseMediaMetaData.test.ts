@@ -218,12 +218,14 @@ describe("ParseMediaMetaData", () => {
     const res = await ParseMediaMetaData.probeM3U8(
       "https://no-cors.example.com/huge-vod.m3u8",
     );
+    // 直连被拦、代理读到（截断也算读得到）：带回 corsBlocked
     expect(res).toEqual({
       duration: 0,
       isLive: false,
       timedOut: false,
       httpStatus: undefined,
       failed: true,
+      corsBlocked: true,
     });
   });
 
@@ -370,5 +372,385 @@ describe("ParseMediaMetaData", () => {
     expect(loadSpy).toHaveBeenCalled();
     expect(fakeVideo.onloadedmetadata).toBeNull();
     expect(fakeVideo.onerror).toBeNull();
+  });
+});
+
+describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层做", () => {
+  const PROXY = SendFetch.cncors;
+  const proxyOf = (target: string, maxBytes: number) =>
+    `${PROXY}${encodeURIComponent(target)}&maxBytes=${maxBytes}`;
+  const M3U8_PROXY_MAX = 1024 * 1024;
+  const blockedByBrowser = () => new TypeError("Failed to fetch");
+  const vod = "#EXTM3U\n#EXTINF:10.4,\na.ts\n#EXTINF:9.3,\nb.ts\n#EXT-X-ENDLIST";
+  const masterTo = (uri: string) =>
+    `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n${uri}`;
+
+  /** FLV 轻读的假响应：带可观察的 body.cancel */
+  function headOnlyResponse(status: number) {
+    const cancel = vi.fn(async () => {});
+    const response = {
+      ok: status >= 200 && status < 300,
+      status,
+      url: "",
+      headers: { get: () => null },
+      body: { cancel },
+    } as unknown as Response;
+    return { response, cancel };
+  }
+
+  /** 一直不回，直到被中止（按浏览器的 AbortError reject） */
+  const hangUntilAbort = (_input: unknown, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        const err = new Error("The operation was aborted.");
+        err.name = "AbortError";
+        reject(err);
+      });
+    });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    window.iirosemedia = { cors: PROXY };
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  describe("probeM3U8 的 corsBlocked", () => {
+    it("列表直连被拦、代理读得到：带回 corsBlocked，时长照旧算出", async () => {
+      const target = "https://no-cors.example.com/vod/index.m3u8";
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(blockedByBrowser())
+        .mockResolvedValueOnce(textResponse(vod));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await ParseMediaMetaData.probeM3U8(target);
+
+      expect(res).toMatchObject({
+        duration: 20,
+        isLive: false,
+        timedOut: false,
+        corsBlocked: true,
+      });
+      expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+        target,
+        proxyOf(target, M3U8_PROXY_MAX),
+      ]);
+    });
+
+    it("主列表开了跨域、子列表直连被拦而代理读得到，也算（任一层）", async () => {
+      const target = "https://cdn.example.com/hls/master.m3u8";
+      const sub = "https://cdn.example.com/hls/low/index.m3u8";
+      const fetchMock = vi.fn(async (input: string) => {
+        if (input === target) return textResponse(masterTo("low/index.m3u8"));
+        if (input === sub) throw blockedByBrowser();
+        if (input === proxyOf(sub, M3U8_PROXY_MAX)) return textResponse(vod);
+        return textResponse("not found", 404);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await ParseMediaMetaData.probeM3U8(target);
+
+      expect(res).toMatchObject({ duration: 20, corsBlocked: true });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it("直连拿到了 HTTP 状态（401 / 403 / 500）再经代理读到的，跨域是开的，不带 corsBlocked", async () => {
+      for (const status of [401, 403, 500]) {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(textResponse("denied", status))
+          .mockResolvedValueOnce(textResponse(vod));
+        vi.stubGlobal("fetch", fetchMock);
+
+        const res = await ParseMediaMetaData.probeM3U8(
+          "https://cdn.example.com/signed.m3u8",
+        );
+
+        expect(res.duration, String(status)).toBe(20);
+        expect(res.corsBlocked, String(status)).toBeUndefined();
+        expect(fetchMock, String(status)).toHaveBeenCalledTimes(2);
+      }
+    });
+
+    it("直连拿到 200 但读正文失败、再经代理读到的，不算没开跨域", async () => {
+      const brokenBody = {
+        ...textResponse(""),
+        text: async () => {
+          throw new TypeError("network error");
+        },
+      } as unknown as Response;
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(brokenBody)
+        .mockResolvedValueOnce(textResponse(vod));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await ParseMediaMetaData.probeM3U8(
+        "https://cdn.example.com/flaky.m3u8",
+      );
+
+      expect(res.duration).toBe(20);
+      expect(res.corsBlocked).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("直连被拦、代理回 403（含代理拒绝内网地址）或 reject：读不到，不带 corsBlocked", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockRejectedValueOnce(blockedByBrowser())
+          .mockResolvedValueOnce(textResponse("forbidden", 403)),
+      );
+      const proxy403 = await ParseMediaMetaData.probeM3U8(
+        "https://10.0.0.8/live/index.m3u8",
+      );
+      expect(proxy403).toEqual({
+        duration: 0,
+        isLive: false,
+        timedOut: false,
+        httpStatus: 403,
+        failed: true,
+      });
+
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockRejectedValueOnce(blockedByBrowser())
+          .mockRejectedValueOnce(blockedByBrowser()),
+      );
+      const bothRejected = await ParseMediaMetaData.probeM3U8(
+        "https://down.example.com/index.m3u8",
+      );
+      expect(bothRejected).toEqual({
+        duration: 0,
+        isLive: false,
+        timedOut: false,
+        httpStatus: undefined,
+        failed: true,
+      });
+    });
+
+    it("直连被拦、代理回 404 / 410：带回状态码，不带 corsBlocked", async () => {
+      for (const status of [404, 410]) {
+        vi.stubGlobal(
+          "fetch",
+          vi
+            .fn()
+            .mockRejectedValueOnce(blockedByBrowser())
+            .mockResolvedValueOnce(textResponse("gone", status)),
+        );
+        const res = await ParseMediaMetaData.probeM3U8(
+          "https://no-cors.example.com/gone.m3u8",
+        );
+        expect(res.httpStatus, String(status)).toBe(status);
+        expect(res.corsBlocked, String(status)).toBeUndefined();
+      }
+    });
+
+    it("主列表被拦（代理读到）、子列表 404：状态码和 corsBlocked 都带回，失效优先由调用方判", async () => {
+      const target = "https://no-cors.example.com/hls/master.m3u8";
+      const fetchMock = vi.fn(async (input: string) => {
+        if (input === target) throw blockedByBrowser();
+        if (input === proxyOf(target, M3U8_PROXY_MAX)) {
+          return textResponse(masterTo("low/index.m3u8"));
+        }
+        return textResponse("not found", 404);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await ParseMediaMetaData.probeM3U8(target);
+
+      expect(res).toMatchObject({
+        httpStatus: 404,
+        failed: true,
+        corsBlocked: true,
+      });
+    });
+
+    it("中止或超时不算被拦：外部中止、TimeoutError 都只回 timedOut，不经代理", async () => {
+      const controller = new AbortController();
+      const fetchMock = vi.fn(hangUntilAbort);
+      vi.stubGlobal("fetch", fetchMock);
+      const pending = ParseMediaMetaData.probeM3U8(
+        "https://slow.example.com/index.m3u8",
+        { signal: controller.signal },
+      );
+      controller.abort();
+      const aborted = await pending;
+      expect(aborted.timedOut).toBe(true);
+      expect(aborted.corsBlocked).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const timeoutError = new Error("signal timed out");
+      timeoutError.name = "TimeoutError";
+      const fetchTimeout = vi.fn().mockRejectedValueOnce(timeoutError);
+      vi.stubGlobal("fetch", fetchTimeout);
+      const timedOut = await ParseMediaMetaData.probeM3U8(
+        "https://slow.example.com/index.m3u8",
+      );
+      expect(timedOut.timedOut).toBe(true);
+      expect(timedOut.corsBlocked).toBeUndefined();
+      expect(fetchTimeout).toHaveBeenCalledTimes(1);
+    });
+
+    it("getM3U8Duration 不受影响：主列表、子列表都被拦时仍经代理拿到时长", async () => {
+      const target = "https://no-cors.example.com/drama/ep01/master.m3u8";
+      const sub = "https://no-cors.example.com/drama/ep01/720p/index.m3u8";
+      const fetchMock = vi.fn(async (input: string) => {
+        if (input === target || input === sub) throw blockedByBrowser();
+        if (input === proxyOf(target, M3U8_PROXY_MAX)) {
+          return textResponse(masterTo("720p/index.m3u8"));
+        }
+        if (input === proxyOf(sub, M3U8_PROXY_MAX)) return textResponse(vod);
+        return textResponse("not found", 404);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(ParseMediaMetaData.getM3U8Duration(target)).resolves.toBe(20);
+      // 同一份列表，直链 @ 点播这边带回了 corsBlocked
+      await expect(ParseMediaMetaData.probeM3U8(target)).resolves.toMatchObject({
+        duration: 20,
+        corsBlocked: true,
+      });
+    });
+  });
+
+  describe("probeFlvReachability", () => {
+    const target = "https://live.example.com/room/123.flv";
+
+    it("开了跨域：直连一次、不带 Range 等自定义头，拿到响应头就取消响应体，状态原样带回", async () => {
+      for (const status of [200, 206, 401, 403, 500]) {
+        const direct = headOnlyResponse(status);
+        const fetchMock = vi.fn().mockResolvedValueOnce(direct.response);
+        vi.stubGlobal("fetch", fetchMock);
+
+        const res = await ParseMediaMetaData.probeFlvReachability(target);
+
+        expect(res, String(status)).toEqual({ httpStatus: status });
+        expect(fetchMock, String(status)).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][0], String(status)).toBe(target);
+        const init = fetchMock.mock.calls[0][1] as RequestInit;
+        expect(init.headers, String(status)).toBeUndefined();
+        expect(init.method ?? "GET", String(status)).toBe("GET");
+        expect(direct.cancel, String(status)).toHaveBeenCalledOnce();
+      }
+    });
+
+    it("直连拿到 404 / 410：原样带回，不再经代理", async () => {
+      for (const status of [404, 410]) {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(headOnlyResponse(status).response);
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(
+          ParseMediaMetaData.probeFlvReachability(target),
+        ).resolves.toEqual({ httpStatus: status });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it("直连被拦、代理回 2xx：corsBlocked；代理带 maxBytes=1 与 Range: bytes=0-0，一共两次请求", async () => {
+      for (const status of [200, 206]) {
+        const proxy = headOnlyResponse(status);
+        const fetchMock = vi
+          .fn()
+          .mockRejectedValueOnce(blockedByBrowser())
+          .mockResolvedValueOnce(proxy.response);
+        vi.stubGlobal("fetch", fetchMock);
+
+        const res = await ParseMediaMetaData.probeFlvReachability(target);
+
+        expect(res, String(status)).toEqual({ corsBlocked: true });
+        expect(fetchMock, String(status)).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[0][0], String(status)).toBe(target);
+        expect(fetchMock.mock.calls[1][0], String(status)).toBe(
+          proxyOf(target, 1),
+        );
+        expect(
+          (fetchMock.mock.calls[1][1] as RequestInit).headers,
+          String(status),
+        ).toEqual({ Range: "bytes=0-0" });
+        expect(proxy.cancel, String(status)).toHaveBeenCalledOnce();
+      }
+    });
+
+    it("直连被拦、代理回非 2xx：带回代理的状态码；代理也 reject：空结果", async () => {
+      for (const status of [403, 404, 410, 502]) {
+        vi.stubGlobal(
+          "fetch",
+          vi
+            .fn()
+            .mockRejectedValueOnce(blockedByBrowser())
+            .mockResolvedValueOnce(headOnlyResponse(status).response),
+        );
+        await expect(
+          ParseMediaMetaData.probeFlvReachability(target),
+          String(status),
+        ).resolves.toEqual({ httpStatus: status });
+      }
+
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(blockedByBrowser())
+        .mockRejectedValueOnce(blockedByBrowser());
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target),
+      ).resolves.toEqual({});
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("超时或中止一律 timedOut：直连挂起、代理挂起、外部中止，预算为 0 或已中止时零请求", async () => {
+      vi.useFakeTimers();
+
+      const directHang = vi.fn(hangUntilAbort);
+      vi.stubGlobal("fetch", directHang);
+      const pendingDirect = ParseMediaMetaData.probeFlvReachability(target, {
+        timeoutMs: 8000,
+      });
+      await vi.advanceTimersByTimeAsync(8000);
+      await expect(pendingDirect).resolves.toEqual({ timedOut: true });
+      expect(directHang).toHaveBeenCalledTimes(1);
+
+      const proxyHang = vi
+        .fn()
+        .mockRejectedValueOnce(blockedByBrowser())
+        .mockImplementationOnce(hangUntilAbort);
+      vi.stubGlobal("fetch", proxyHang);
+      const pendingProxy = ParseMediaMetaData.probeFlvReachability(target, {
+        timeoutMs: 5000,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(pendingProxy).resolves.toEqual({ timedOut: true });
+      expect(proxyHang).toHaveBeenCalledTimes(2);
+
+      const external = new AbortController();
+      const externalHang = vi.fn(hangUntilAbort);
+      vi.stubGlobal("fetch", externalHang);
+      const pendingExternal = ParseMediaMetaData.probeFlvReachability(target, {
+        signal: external.signal,
+      });
+      external.abort();
+      await expect(pendingExternal).resolves.toEqual({ timedOut: true });
+
+      const none = vi.fn();
+      vi.stubGlobal("fetch", none);
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target, { timeoutMs: 0 }),
+      ).resolves.toEqual({ timedOut: true });
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target, {
+          signal: AbortSignal.abort(),
+        }),
+      ).resolves.toEqual({ timedOut: true });
+      expect(none).not.toHaveBeenCalled();
+    });
   });
 });

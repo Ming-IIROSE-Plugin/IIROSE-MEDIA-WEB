@@ -12,6 +12,7 @@ import {
 } from "../tools/directMediaMetadata";
 import { MAX_DIRECT_MEDIA_DURATION } from "../tools/parseMediaMetaData";
 import {
+  type DirectMediaBlock,
   type DirectMediaProbeResult,
   type ExtractedUrlInfo,
   UrlExtractor,
@@ -47,6 +48,16 @@ function isTrustedDirectMediaDuration(value: unknown): value is number {
     value > 0 &&
     value <= MAX_DIRECT_MEDIA_DURATION
   );
+}
+
+/**
+ * 直链在发送前被拦下时给点播者的提示（Entry 9）。两句文案只在这里产出；
+ * 失效提示带实际拿到的状态码（括号是全角），是维护者定的例外。
+ */
+export function directMediaBlockedMessage(block: DirectMediaBlock): string {
+  return block.reason === "gone"
+    ? `直链已失效（${block.status}）`
+    : "源站未开放跨域，房间里播不了";
 }
 
 export class InputPlatformAnalysis {
@@ -194,8 +205,17 @@ export class InputPlatformAnalysis {
         return;
       }
 
+      // 房间里播不了（HLS / FLV 源站没开跨域、带扩展名的直链已失效）：不发卡片和 &1，
+      // 也不交还宿站（原文不进聊天），只提示点播者；每次 @ 都提示，不去重
+      if (probeResult.blocked) {
+        ShowMessage.show(directMediaBlockedMessage(probeResult.blocked));
+        return;
+      }
+
       if (probeResult.isMedia) {
         let containerTags: DirectMediaContainerTags | undefined;
+        // 容器头读拿到的第一个 404 / 410；续读、尾读的不算（可能打到跳转后的一次性地址）
+        const headGone: { status?: 404 | 410 } = {};
         const remainingMs = probeDeadline - Date.now();
         if (!probeResult.isLive && remainingMs > 0) {
           try {
@@ -206,10 +226,25 @@ export class InputPlatformAnalysis {
               isLive: probeResult.isLive,
               timeoutMs: remainingMs,
               includeCover: false,
+              onGone: (status) => {
+                if (headGone.status === undefined) headGone.status = status;
+              },
             });
           } catch {
             containerTags = undefined;
           }
+        }
+
+        // 只对带扩展名的直链判失效：无扩展名直链在这一步读到 404 / 410 不拦，照旧发出
+        if (
+          headGone.status !== undefined &&
+          (UrlExtractor.isAudioExtension(resolvedUrl) ||
+            UrlExtractor.isVideoExtension(resolvedUrl))
+        ) {
+          ShowMessage.show(
+            directMediaBlockedMessage({ reason: "gone", status: headGone.status }),
+          );
+          return;
         }
 
         const mediaData = this.buildDirectMediaData({

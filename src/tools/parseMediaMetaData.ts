@@ -20,6 +20,24 @@ export interface MediaDurationProbeResult {
   failed?: boolean;
   /** M3U8 播放列表原始文本（经 Master 跳转时合并各层 Master 与最终 Media 文本，供下游 13.3 提取 #EXT-X-MEDIA / #EXTINF 元数据，避免二次请求） */
   m3u8Text?: string;
+  /**
+   * 任一层播放列表直连被浏览器拦下（reject，不是中止或超时）、而代理回了 2xx（1 MB 截断也算）：
+   * 源站没开跨域，宿站 hls.js 读不到（Entry 9）。列表照旧走完，只在结果里带上这个标记。
+   */
+  corsBlocked?: true;
+}
+
+/**
+ * FLV 轻读结果（Entry 9）：
+ * - `timedOut`：超时或被中止；
+ * - `httpStatus`：直连拿到的状态码（拿到什么都原样带回），或直连被拦后代理回的非 2xx 状态码；
+ * - `corsBlocked`：直连被拦、代理回了 2xx，即源站没开跨域。
+ * 直连被拦、代理也 reject 时三项都没有。
+ */
+export interface FlvReachabilityResult {
+  timedOut?: true;
+  httpStatus?: number;
+  corsBlocked?: true;
 }
 
 export interface MediaProbeOptions {
@@ -86,6 +104,13 @@ interface M3U8FetchOutcome {
   baseUrl?: string;
   status?: number;
   timedOut?: boolean;
+  /** 直连被拦、代理回了 2xx（截断时 ok 为 false 也带着） */
+  corsBlocked?: true;
+}
+
+/** 随 walkM3U8 一路传下去的标记：任一层记下，probeM3U8 走完列表再并进结果 */
+interface M3U8WalkFlags {
+  corsBlocked: boolean;
 }
 
 export class ParseMediaMetaData {
@@ -106,15 +131,19 @@ export class ParseMediaMetaData {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const onExternalAbort = () => controller.abort();
     options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+    const flags: M3U8WalkFlags = { corsBlocked: false };
 
     try {
-      return await this.walkM3U8(
+      const result = await this.walkM3U8(
         url,
         0,
         new Set<string>(),
         controller.signal,
         corsProxy,
+        flags,
       );
+      // 列表走完才并进标记、不提前返回：getM3U8Duration 照旧靠代理拿到时长，判不判没开跨域由调用方定
+      return flags.corsBlocked ? { ...result, corsBlocked: true } : result;
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onExternalAbort);
@@ -128,62 +157,87 @@ export class ParseMediaMetaData {
   ): Promise<M3U8FetchOutcome> {
     if (signal.aborted) return { ok: false, timedOut: true };
 
-    // 1. 优先直连
+    // 1. 优先直连。直连 reject（不是中止或超时）说明浏览器拿不到任何响应：没开跨域、
+    //    跳转链上有一跳没开跨域、https 页面里读 http:// 都是这样。只要拿到 HTTP 状态，跨域就是开的
+    let directBlocked = false;
+    let directRes: Response | undefined;
     try {
-      const directRes = await fetch(url, { signal });
-      if (directRes.ok) {
-        const text = await directRes.text();
-        return {
-          ok: true,
-          text,
-          baseUrl: directRes.url || url,
-        };
-      }
-      if (directRes.status === 404 || directRes.status === 410) {
-        return { ok: false, status: directRes.status };
-      }
+      directRes = await fetch(url, { signal });
     } catch (err) {
       if (signal.aborted || isAbortLikeError(err)) {
         return { ok: false, timedOut: true };
       }
-      // CORS 阻断或网络异常：回退 SCF 代理
+      directBlocked = true;
+    }
+
+    if (directRes) {
+      if (directRes.ok) {
+        try {
+          const text = await directRes.text();
+          return {
+            ok: true,
+            text,
+            baseUrl: directRes.url || url,
+          };
+        } catch (err) {
+          if (signal.aborted || isAbortLikeError(err)) {
+            return { ok: false, timedOut: true };
+          }
+          // 拿到了响应、读正文失败：跨域是开的，照旧回退代理，不记被拦
+        }
+      } else if (directRes.status === 404 || directRes.status === 410) {
+        return { ok: false, status: directRes.status };
+      }
     }
 
     if (signal.aborted) return { ok: false, timedOut: true };
 
     // 2. 回退 CORS 代理
+    let proxyRes: Response;
     try {
       const proxyUrl = buildCorsProxyUrl(url, corsProxy, M3U8_PROXY_MAX_BYTES);
-      const proxyRes = await fetch(proxyUrl, { signal });
-      if (proxyRes.ok) {
-        if (proxyRes.headers?.get?.("x-proxy-truncated") === "1") {
-          return { ok: false };
-        }
-        const text = await proxyRes.text();
-        // 代理跟随了跳转时，相对路径按它回的最终地址（X-Final-Url）解析；没有这个头或不是 http(s) 就按原地址
-        const finalUrl = proxyRes.headers?.get?.("x-final-url");
-        let baseUrl = url;
-        try {
-          const parsed = finalUrl ? new URL(finalUrl) : undefined;
-          if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
-            baseUrl = parsed.href;
-          }
-        } catch {
-          // 不是合法地址：当作没有这个头
-        }
-        return {
-          ok: true,
-          text,
-          baseUrl,
-        };
-      }
-      return { ok: false, status: proxyRes.status };
+      proxyRes = await fetch(proxyUrl, { signal });
     } catch (err) {
       if (signal.aborted || isAbortLikeError(err)) {
         return { ok: false, timedOut: true };
       }
       return { ok: false };
     }
+    if (!proxyRes.ok) {
+      return { ok: false, status: proxyRes.status };
+    }
+
+    // 代理回 2xx 就算读得到（被 1 MB 截断也算）：直连又被拦了，说明源站没开跨域
+    const blocked = directBlocked ? { corsBlocked: true as const } : {};
+    if (proxyRes.headers?.get?.("x-proxy-truncated") === "1") {
+      return { ok: false, ...blocked };
+    }
+    let text: string;
+    try {
+      text = await proxyRes.text();
+    } catch (err) {
+      if (signal.aborted || isAbortLikeError(err)) {
+        return { ok: false, timedOut: true };
+      }
+      return { ok: false, ...blocked };
+    }
+    // 代理跟随了跳转时，相对路径按它回的最终地址（X-Final-Url）解析；没有这个头或不是 http(s) 就按原地址
+    const finalUrl = proxyRes.headers?.get?.("x-final-url");
+    let baseUrl = url;
+    try {
+      const parsed = finalUrl ? new URL(finalUrl) : undefined;
+      if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
+        baseUrl = parsed.href;
+      }
+    } catch {
+      // 不是合法地址：当作没有这个头
+    }
+    return {
+      ok: true,
+      text,
+      baseUrl,
+      ...blocked,
+    };
   }
 
   private static async walkM3U8(
@@ -192,6 +246,7 @@ export class ParseMediaMetaData {
     visited: Set<string>,
     signal: AbortSignal,
     corsProxy: string,
+    flags: M3U8WalkFlags,
     collectedTexts: string[] = [],
   ): Promise<MediaDurationProbeResult> {
     if (signal.aborted) {
@@ -203,6 +258,8 @@ export class ParseMediaMetaData {
     visited.add(url);
 
     const fetched = await this.fetchM3U8Text(url, signal, corsProxy);
+    // 主列表、子列表任一层被拦都记下；列表照旧往下走
+    if (fetched.corsBlocked) flags.corsBlocked = true;
     if (fetched.timedOut || signal.aborted) {
       return { duration: 0, isLive: false, timedOut: true };
     }
@@ -239,6 +296,7 @@ export class ParseMediaMetaData {
         visited,
         signal,
         corsProxy,
+        flags,
         [...collectedTexts, text],
       );
     }
@@ -292,6 +350,64 @@ export class ParseMediaMetaData {
     } catch (e) {
       console.error("解析m3u8时长失败", e);
       return 0;
+    }
+  }
+
+  /**
+   * FLV 轻读（Entry 9）：宿站 flv.js 要求源站开跨域，这里只做两次请求。
+   * 1. 直连原地址一次：不带 `Range`（和 flv.js 的首个请求一样是不带自定义头的 GET；带上部分浏览器会先发预检，
+   *    只对 GET 开了跨域的源会被误判成没开跨域），拿到响应头就取消响应体（直播 FLV 不一直读），拿到什么状态都原样带回。
+   * 2. 只在直连 reject 时经代理查一次（`maxBytes=1` + `Range: bytes=0-0`）：代理 2xx 记没开跨域，
+   *    其他状态带回状态码，reject 返回空结果。
+   * 中止或超时一律返回 `timedOut`。
+   */
+  public static async probeFlvReachability(
+    url: string,
+    options: MediaProbeOptions = {},
+  ): Promise<FlvReachabilityResult> {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_MEDIA_PROBE_TIMEOUT_MS;
+    if (options.signal?.aborted || timeoutMs <= 0) {
+      return { timedOut: true };
+    }
+
+    const corsProxy = options.corsProxy ?? getEffectiveCorsProxy();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    try {
+      try {
+        const directRes = await fetch(url, { signal });
+        directRes.body?.cancel?.().catch(() => {});
+        return { httpStatus: directRes.status };
+      } catch (err) {
+        if (signal.aborted || isAbortLikeError(err)) {
+          return { timedOut: true };
+        }
+        // 直连被拦、拿不到任何响应：经代理确认源站读不读得到
+      }
+
+      try {
+        const proxyRes = await fetch(buildCorsProxyUrl(url, corsProxy, 1), {
+          method: "GET",
+          headers: { Range: "bytes=0-0" },
+          signal,
+        });
+        proxyRes.body?.cancel?.().catch(() => {});
+        return proxyRes.ok
+          ? { corsBlocked: true }
+          : { httpStatus: proxyRes.status };
+      } catch (err) {
+        if (signal.aborted || isAbortLikeError(err)) {
+          return { timedOut: true };
+        }
+        return {};
+      }
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onExternalAbort);
     }
   }
 
