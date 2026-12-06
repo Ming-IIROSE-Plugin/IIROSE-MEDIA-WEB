@@ -1798,3 +1798,158 @@ describe("Entry 9：只有头读把 404 / 410 交给 onGone", () => {
     }
   });
 });
+
+describe("Entry 7：includeCover 严守零额外请求红线", () => {
+  it("M4A 超长 moov（剩余 > 64 KiB）头部已有标题与歌手但缺封面：includeCover: true 不多发尾读", async () => {
+    const ftyp = isoBox("ftyp", ascii("M4A "), u32be(0), ascii("M4A isom"));
+    const headUdta = isoBox(
+      "udta",
+      isoBox(
+        "meta",
+        u32be(0),
+        isoBox(
+          "ilst",
+          makeIlstTextAtom("©nam", "头部曲名"),
+          makeIlstTextAtom("©ART", "头部歌手"),
+        ),
+      ),
+    );
+    const largeMoovTotal = 360 * 1024;
+    const largeMoovStart = ftyp.byteLength;
+    const largeMoovEnd = largeMoovStart + largeMoovTotal;
+    const totalSize = largeMoovEnd + 1_000_000;
+
+    const headBuf = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    headBuf.set(ftyp, 0);
+    headBuf.set(u32be(largeMoovTotal), largeMoovStart);
+    headBuf.set(ascii("moov"), largeMoovStart + 4);
+    const mvhd = makeMvhdBox(210, 1000, 0);
+    headBuf.set(mvhd, largeMoovStart + 8);
+    headBuf.set(headUdta, largeMoovStart + 8 + mvhd.byteLength);
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      makeStreamResponse(206, [headBuf], {
+        "Content-Range": `bytes 0-${CONTAINER_HEAD_MAX_BYTES - 1}/${totalSize}`,
+      }).response,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tags = await probeContainerMetadata("https://cdn.example.com/big-moov.m4a", {
+      format: "m4a",
+      includeCover: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(tags).toEqual({
+      title: "头部曲名",
+      artist: "头部歌手",
+      duration: 210,
+    });
+    expect(tags?.cover).toBeUndefined();
+  });
+
+  it("M4A 本来就会补读的范围内（超长 moov 缺歌手尾读 / 跨 256 KiB ≤64 KiB 续读）includeCover: true 仍带出封面", async () => {
+    const ftyp = isoBox("ftyp", ascii("M4A "), u32be(0), ascii("M4A isom"));
+
+    // 1. 超长 moov（剩余 > 64 KiB）头部只有标题缺歌手 → 本来就会补读尾 64 KiB，同时带出 covr
+    const headOnlyTitle = isoBox(
+      "udta",
+      isoBox("meta", u32be(0), isoBox("ilst", makeIlstTextAtom("©nam", "仅标题"))),
+    );
+    const largeMoovTotal = 360 * 1024;
+    const largeMoovStart = ftyp.byteLength;
+    const largeMoovEnd = largeMoovStart + largeMoovTotal;
+    const totalSize = largeMoovEnd + 1_000_000;
+    const headBuf = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    headBuf.set(ftyp, 0);
+    headBuf.set(u32be(largeMoovTotal), largeMoovStart);
+    headBuf.set(ascii("moov"), largeMoovStart + 4);
+    headBuf.set(headOnlyTitle, largeMoovStart + 8);
+
+    const tailUdta = isoBox(
+      "udta",
+      isoBox(
+        "meta",
+        u32be(0),
+        isoBox(
+          "ilst",
+          makeIlstTextAtom("©ART", "尾段歌手"),
+          makeIlstCoverAtom(FAKE_JPEG, 13),
+        ),
+      ),
+    );
+    const tailSlice = new Uint8Array(CONTAINER_TAIL_MAX_BYTES);
+    tailSlice.set(tailUdta, CONTAINER_TAIL_MAX_BYTES - tailUdta.byteLength);
+    const tailStart = largeMoovEnd - CONTAINER_TAIL_MAX_BYTES;
+
+    const tailFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeStreamResponse(206, [headBuf], {
+          "Content-Range": `bytes 0-${CONTAINER_HEAD_MAX_BYTES - 1}/${totalSize}`,
+        }).response,
+      )
+      .mockResolvedValueOnce(
+        makeStreamResponse(206, [tailSlice], {
+          "Content-Range": `bytes ${tailStart}-${largeMoovEnd - 1}/${totalSize}`,
+        }).response,
+      );
+    vi.stubGlobal("fetch", tailFetch);
+
+    const tailTags = await probeContainerMetadata("https://cdn.example.com/miss-artist.m4a", {
+      format: "m4a",
+      includeCover: true,
+    });
+    expect(tailFetch).toHaveBeenCalledTimes(2);
+    expect(tailTags?.title).toBe("仅标题");
+    expect(tailTags?.artist).toBe("尾段歌手");
+    expect(tailTags?.cover?.mimeType).toBe("image/jpeg");
+    expect(tailTags?.cover?.data).toEqual(FAKE_JPEG);
+
+    // 2. moov 跨 256 KiB 边界且剩余 ≤64 KiB → 本来就会续读补全，同时带出 covr
+    const padSize = CONTAINER_HEAD_MAX_BYTES - ftyp.byteLength - 128;
+    const freeBox = isoBox("free", new Uint8Array(padSize - 8));
+    const crossMoov = isoBox(
+      "moov",
+      makeMvhdBox(180, 1000, 0),
+      isoBox("free", new Uint8Array(200)),
+      isoBox(
+        "udta",
+        isoBox(
+          "meta",
+          u32be(0),
+          isoBox(
+            "ilst",
+            makeIlstTextAtom("©nam", "跨界音频"),
+            makeIlstTextAtom("©ART", "跨界歌手"),
+            makeIlstCoverAtom(FAKE_PNG, 14),
+          ),
+        ),
+      ),
+    );
+    const crossFile = concatBytes(ftyp, freeBox, crossMoov);
+    const contFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeStreamResponse(206, [crossFile.subarray(0, CONTAINER_HEAD_MAX_BYTES)], {
+          "Content-Range": `bytes 0-${CONTAINER_HEAD_MAX_BYTES - 1}/${crossFile.byteLength}`,
+        }).response,
+      )
+      .mockResolvedValueOnce(
+        makeStreamResponse(206, [crossFile.subarray(CONTAINER_HEAD_MAX_BYTES)], {
+          "Content-Range": `bytes ${CONTAINER_HEAD_MAX_BYTES}-${crossFile.byteLength - 1}/${crossFile.byteLength}`,
+        }).response,
+      );
+    vi.stubGlobal("fetch", contFetch);
+
+    const contTags = await probeContainerMetadata("https://cdn.example.com/cross.m4a", {
+      format: "m4a",
+      includeCover: true,
+    });
+    expect(contFetch).toHaveBeenCalledTimes(2);
+    expect(contTags?.title).toBe("跨界音频");
+    expect(contTags?.artist).toBe("跨界歌手");
+    expect(contTags?.cover?.mimeType).toBe("image/png");
+    expect(contTags?.cover?.data).toEqual(FAKE_PNG);
+  });
+});

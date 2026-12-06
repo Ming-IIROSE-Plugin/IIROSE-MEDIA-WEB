@@ -19,6 +19,13 @@ import { ShowMessage } from "../iirose_func/ShowMessage";
 import { Socket } from "../iirose_func/Socket";
 import { Announce } from "../iirose_func/Socket/Announce";
 import { PluginSettings } from "../settings/pluginSettings/PluginSettings";
+import { NetEasePlatform } from "../platforms/NetEasePlatform";
+import { CONTAINER_HEAD_MAX_BYTES } from "../tools/containerMetadata";
+import {
+  DIRECT_MEDIA_PREVIEW_MAX_CHARS,
+  DIRECT_MEDIA_PREVIEW_TIMEOUT_MS,
+  resetWebpCanvasExportSupportCache,
+} from "../tools/directMediaPreview";
 import {
   LIVE_STREAM_DEFAULT_DURATION,
   ParseMediaMetaData,
@@ -46,6 +53,9 @@ beforeEach(() => {
 
 afterEach(() => {
   setPanelPresence({ open: false, windowed: false });
+  delete (window as any).Hls;
+  delete (window as any).Init;
+  delete (window as any).Probe;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -2220,5 +2230,947 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       });
       expectHandedBack(await at(tsUrl), tsUrl);
     });
+  });
+});
+
+describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面隔离（覆盖矩阵全部 8 行）", () => {
+  const OrigURL = globalThis.URL;
+  beforeEach(() => {
+    resetWebpCanvasExportSupportCache();
+  });
+  afterEach(() => {
+    resetWebpCanvasExportSupportCache();
+  });
+  const WEBP_PREFIX = "data:image/webp;base64,";
+  const makeWebp = (len = 2048) =>
+    WEBP_PREFIX + "W".repeat(Math.max(0, len - WEBP_PREFIX.length));
+  const FAKE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+  const enc = new TextEncoder();
+  const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
+  const u32be = (n: number) =>
+    new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]);
+  const u32le = (n: number) =>
+    new Uint8Array([n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]);
+  const synchsafe = (n: number) =>
+    new Uint8Array([(n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]);
+  const concatBytes = (...parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((s, p) => s + p.byteLength, 0));
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.byteLength;
+    }
+    return out;
+  };
+  const isoBox = (type: string, ...children: Uint8Array[]) => {
+    const body = concatBytes(...children);
+    return concatBytes(u32be(8 + body.byteLength), ascii(type), body);
+  };
+  const makeIlstText = (atom: string, text: string) => {
+    const data = isoBox("data", u32be(1), u32be(0), enc.encode(text));
+    return isoBox(atom, data);
+  };
+  const makeIlstCovr = (img: Uint8Array, typeIndicator = 13) => {
+    const data = isoBox("data", u32be(typeIndicator), u32be(0), img);
+    return isoBox("covr", data);
+  };
+  const makeMp3WithCover = (title: string, artist: string, img: Uint8Array) => {
+    const makeFrame = (id: string, payload: Uint8Array) =>
+      concatBytes(ascii(id), u32be(payload.byteLength), new Uint8Array([0, 0]), payload);
+    const apicPayload = concatBytes(
+      new Uint8Array([0]), // latin1
+      ascii("image/jpeg"),
+      new Uint8Array([0]),
+      new Uint8Array([3]), // Front Cover
+      new Uint8Array([0]), // empty desc
+      img,
+    );
+    const body = concatBytes(
+      makeFrame("TIT2", concatBytes(new Uint8Array([3]), enc.encode(title))),
+      makeFrame("TPE1", concatBytes(new Uint8Array([3]), enc.encode(artist))),
+      makeFrame("APIC", apicPayload),
+    );
+    const header = concatBytes(
+      ascii("ID3"),
+      new Uint8Array([3, 0, 0]),
+      synchsafe(body.byteLength),
+    );
+    return concatBytes(header, body);
+  };
+  const makeM4aWithCover = (title: string, artist: string, img: Uint8Array) => {
+    const ftyp = isoBox("ftyp", ascii("M4A "), u32be(0), ascii("M4A isom"));
+    const ilst = isoBox(
+      "ilst",
+      makeIlstText("©nam", title),
+      makeIlstText("©ART", artist),
+      makeIlstCovr(img, 13),
+    );
+    const moov = isoBox("moov", isoBox("udta", isoBox("meta", u32be(0), ilst)));
+    return concatBytes(ftyp, moov);
+  };
+  const makeFlacWithCover = (title: string, artist: string, img: Uint8Array) => {
+    const streaminfo = new Uint8Array(34);
+    streaminfo[10] = (44100 >> 12) & 0xff;
+    streaminfo[11] = (44100 >> 4) & 0xff;
+    streaminfo[12] = ((44100 & 0xf) << 4) | 0x02;
+    streaminfo[13] = 0x70;
+    const totalSamples = 44100 * 180;
+    streaminfo[14] = (totalSamples >>> 24) & 0xff;
+    streaminfo[15] = (totalSamples >>> 16) & 0xff;
+    streaminfo[16] = (totalSamples >>> 8) & 0xff;
+    streaminfo[17] = totalSamples & 0xff;
+
+    const c1 = enc.encode(`TITLE=${title}`);
+    const c2 = enc.encode(`ARTIST=${artist}`);
+    const vendor = ascii("test");
+    const vorbis = concatBytes(
+      u32le(vendor.byteLength),
+      vendor,
+      u32le(2),
+      u32le(c1.byteLength),
+      c1,
+      u32le(c2.byteLength),
+      c2,
+    );
+    const mime = ascii("image/jpeg");
+    const picture = concatBytes(
+      u32be(3), // Front Cover
+      u32be(mime.byteLength),
+      mime,
+      u32be(0),
+      u32be(500),
+      u32be(500),
+      u32be(24),
+      u32be(0),
+      u32be(img.byteLength),
+      img,
+    );
+    const block = (type: number, last: boolean, data: Uint8Array) =>
+      concatBytes(
+        new Uint8Array([
+          (last ? 0x80 : 0) | type,
+          (data.byteLength >>> 16) & 0xff,
+          (data.byteLength >>> 8) & 0xff,
+          data.byteLength & 0xff,
+        ]),
+        data,
+      );
+    return concatBytes(
+      ascii("fLaC"),
+      block(0, false, streaminfo),
+      block(4, false, vorbis),
+      block(6, true, picture),
+    );
+  };
+  const makeRangeResponse = (bytes: Uint8Array, totalSize = bytes.byteLength): Response => {
+    let sent = false;
+    const body = {
+      getReader: () => ({
+        read: async () => {
+          if (sent) return { done: true, value: undefined };
+          sent = true;
+          return { done: false, value: bytes };
+        },
+        cancel: async () => {},
+        releaseLock: () => {},
+      }),
+      cancel: async () => {},
+    };
+    const headersMap: Record<string, string> = {
+      "content-range": `bytes 0-${bytes.byteLength - 1}/${totalSize}`,
+      "content-length": String(bytes.byteLength),
+    };
+    return {
+      ok: true,
+      status: 206,
+      headers: { get: (k: string) => headersMap[k.toLowerCase()] ?? null },
+      body,
+    } as unknown as Response;
+  };
+
+  interface PreviewTestEnv {
+    sent: string[];
+    sentMessages: string[];
+    showSpy: Mock;
+    setMode: (mode: "card" | "silent" | "summary") => void;
+    createdVideos: Array<{
+      crossOrigin: string | null;
+      src: string;
+      currentTimeHistory: number[];
+      cleaned: boolean;
+    }>;
+    revokeUrlSpy: Mock;
+    createUrlSpy: Mock;
+  }
+
+  function setupPreviewEnv(opts: {
+    webpOutput?: (canvas: { width: number; height: number }, quality?: number) => string;
+    imageBehavior?: "ok" | "error";
+    imageSize?: [number, number];
+    probeDuration?: number;
+    videoPreviewBehavior?: "ok" | "error" | "taint" | "zero" | "hang" | "delayed";
+    videoDelayMs?: number;
+    videoSize?: [number, number];
+    hlsBehavior?: "ok" | "fatal" | "zero" | "hang";
+  } = {}): PreviewTestEnv {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let currentMode: "card" | "silent" | "summary" = "card";
+    vi.spyOn(PluginSettings, "getPluginSetting").mockImplementation(
+      () => ({ announceMode: currentMode }) as any,
+    );
+
+    const sent: string[] = [];
+    const sentMessages: string[] = [];
+    vi.spyOn(Socket.prototype, "send").mockImplementation((msg: string) => {
+      sent.push(msg);
+    });
+    vi.spyOn(Socket.prototype, "sendMessage").mockImplementation((msg: string) => {
+      sentMessages.push(msg);
+    });
+    const showSpy = vi.spyOn(ShowMessage, "show").mockImplementation(() => {});
+
+    let blobSeq = 0;
+    const createUrlSpy = vi.fn(() => `blob:https://iirose.com/e7-${++blobSeq}`);
+    const revokeUrlSpy = vi.fn();
+    class StubURL extends OrigURL {
+      static createObjectURL = createUrlSpy;
+      static revokeObjectURL = revokeUrlSpy;
+    }
+    vi.stubGlobal("URL", StubURL);
+
+    const [imgW, imgH] = opts.imageSize ?? [500, 500];
+    class FakeImage {
+      naturalWidth = imgW;
+      naturalHeight = imgH;
+      width = imgW;
+      height = imgH;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(v: string) {
+        if (!v) return;
+        queueMicrotask(() => {
+          if (opts.imageBehavior === "error") this.onerror?.();
+          else this.onload?.();
+        });
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+
+    const createdVideos: PreviewTestEnv["createdVideos"] = [];
+    const origCreateElement = document.createElement.bind(document);
+    const webpOutput =
+      opts.webpOutput ?? (() => makeWebp(2048));
+
+    vi.spyOn(document, "createElement").mockImplementation(((
+      tag: string,
+      elOpts?: ElementCreationOptions,
+    ) => {
+      if (tag === "canvas") {
+        const fakeCanvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            imageSmoothingEnabled: false,
+            imageSmoothingQuality: "low",
+            drawImage: vi.fn(),
+          }),
+          toDataURL: (_mime?: string, quality?: number) => {
+            if (fakeCanvas.width === 1 && fakeCanvas.height === 1) {
+              return webpOutput(fakeCanvas, quality);
+            }
+            if (opts.videoPreviewBehavior === "taint") {
+              const err = new Error("Tainted canvases may not be exported");
+              err.name = "SecurityError";
+              throw err;
+            }
+            return webpOutput(fakeCanvas, quality);
+          },
+        };
+        return fakeCanvas as unknown as HTMLCanvasElement;
+      }
+
+      if (tag === "audio") {
+        const fakeAudio: any = {
+          muted: false,
+          preload: "",
+          duration: opts.probeDuration ?? 180,
+          onloadedmetadata: null,
+          onerror: null,
+          pause: vi.fn(),
+          removeAttribute: vi.fn(),
+          load: vi.fn(),
+          set src(v: string) {
+            if (v) queueMicrotask(() => fakeAudio.onloadedmetadata?.());
+          },
+        };
+        return fakeAudio;
+      }
+
+      if (tag === "video") {
+        const listeners = new Map<string, Set<EventListener>>();
+        const record = {
+          crossOrigin: null as string | null,
+          src: "",
+          currentTimeHistory: [] as number[],
+          cleaned: false,
+        };
+        const [vidW, vidH] =
+          opts.videoPreviewBehavior === "zero" || opts.hlsBehavior === "zero"
+            ? [0, 0]
+            : (opts.videoSize ?? [640, 360]);
+        let currentTime = 0;
+        const emit = (type: string) => {
+          for (const cb of Array.from(listeners.get(type) ?? [])) {
+            cb(new Event(type));
+          }
+        };
+        const fakeVideo: any = {
+          muted: false,
+          playsInline: false,
+          preload: "",
+          duration: opts.probeDuration ?? 120,
+          videoWidth: vidW,
+          videoHeight: vidH,
+          readyState: 0,
+          onloadedmetadata: null,
+          onerror: null,
+          get crossOrigin() {
+            return record.crossOrigin;
+          },
+          set crossOrigin(v: string | null) {
+            record.crossOrigin = v;
+          },
+          get currentTime() {
+            return currentTime;
+          },
+          set currentTime(v: number) {
+            currentTime = v;
+            record.currentTimeHistory.push(v);
+            const fireSeek = () => {
+              fakeVideo.readyState = 2;
+              emit("seeked");
+            };
+            if (opts.videoPreviewBehavior === "delayed") {
+              setTimeout(fireSeek, opts.videoDelayMs ?? 500);
+            } else {
+              queueMicrotask(fireSeek);
+            }
+          },
+          addEventListener: (type: string, cb: EventListener) => {
+            let set = listeners.get(type);
+            if (!set) {
+              set = new Set();
+              listeners.set(type, set);
+            }
+            set.add(cb);
+          },
+          removeEventListener: (type: string, cb: EventListener) => {
+            listeners.get(type)?.delete(cb);
+          },
+          pause: vi.fn(),
+          removeAttribute: vi.fn((attr: string) => {
+            if (attr === "src") record.cleaned = true;
+          }),
+          load: vi.fn(),
+          _emit: emit,
+          get src() {
+            return record.src;
+          },
+          set src(v: string) {
+            record.src = v;
+            if (!v) return;
+            // 时长探测走 onloadedmetadata（不设 crossOrigin）；抽帧设 crossOrigin="anonymous"
+            if (record.crossOrigin !== "anonymous") {
+              queueMicrotask(() => fakeVideo.onloadedmetadata?.());
+              return;
+            }
+            const behavior = opts.videoPreviewBehavior ?? "ok";
+            if (behavior === "hang") return;
+            if (behavior === "error") {
+              queueMicrotask(() => emit("error"));
+              return;
+            }
+            queueMicrotask(() => {
+              fakeVideo.readyState = 1;
+              emit("loadedmetadata");
+              if (record.currentTimeHistory.length === 0) {
+                fakeVideo.readyState = 2;
+                emit("loadeddata");
+              }
+            });
+          },
+        };
+        createdVideos.push(record);
+        return fakeVideo;
+      }
+
+      return origCreateElement(tag, elOpts);
+    }) as typeof document.createElement);
+
+    if (opts.hlsBehavior) {
+      const hlsBehavior = opts.hlsBehavior;
+      class FakeHls {
+        static Events = { ERROR: "hlsError" };
+        static isSupported = () => true;
+        private video: any;
+        private onErr?: (ev: string, data?: { fatal?: boolean }) => void;
+        on = vi.fn((ev: string, cb: any) => {
+          if (ev === "hlsError") this.onErr = cb;
+        });
+        off = vi.fn();
+        attachMedia = vi.fn((v: any) => {
+          this.video = v;
+        });
+        loadSource = vi.fn(() => {
+          if (hlsBehavior === "hang") return;
+          if (hlsBehavior === "fatal") {
+            queueMicrotask(() => this.onErr?.("hlsError", { fatal: true }));
+            return;
+          }
+          queueMicrotask(() => {
+            this.video.readyState = 1;
+            this.video._emit("loadedmetadata");
+            if (this.video.currentTime === 0) {
+              this.video.readyState = 2;
+              this.video._emit("loadeddata");
+            }
+          });
+        });
+        stopLoad = vi.fn();
+        detachMedia = vi.fn();
+        destroy = vi.fn();
+      }
+      (window as any).Hls = FakeHls;
+    }
+
+    return {
+      sent,
+      sentMessages,
+      showSpy,
+      setMode: (m) => {
+        currentMode = m;
+      },
+      createdVideos,
+      revokeUrlSpy,
+      createUrlSpy,
+    };
+  }
+
+  it("buildDirectMediaData：透传 cardCover 且不污染 cover（空白 cardCover 省略）", () => {
+    const webp = makeWebp(1024);
+    const data = InputPlatformAnalysis.buildDirectMediaData({
+      extracted: {
+        url: "https://cdn.example.com/song.mp3",
+        originalInput: "@https://cdn.example.com/song.mp3",
+      },
+      resolvedUrl: "https://cdn.example.com/song.mp3",
+      probeResult: { isMedia: true, type: "music", duration: 180, format: "mp3" },
+      cardCover: webp,
+    });
+    expect(data.cardCover).toBe(webp);
+    expect(data.cover).toBe(AUDIO_COVER);
+
+    const blank = InputPlatformAnalysis.buildDirectMediaData({
+      extracted: {
+        url: "https://cdn.example.com/song.mp3",
+        originalInput: "@https://cdn.example.com/song.mp3",
+      },
+      resolvedUrl: "https://cdn.example.com/song.mp3",
+      probeResult: { isMedia: true, type: "music", duration: 180, format: "mp3" },
+      cardCover: "   ",
+    });
+    expect("cardCover" in blank).toBe(false);
+    expect(blank.cover).toBe(AUDIO_COVER);
+  });
+
+  it("矩阵行 1（音频内嵌封面）：MP3 / M4A / FLAC 在 card 与 summary 档输出 WebP 卡片封面、&1 仍用默认 HTTPS 封面，不多发请求；封面损坏或超限静默回退", async () => {
+    const samples: Array<[string, Uint8Array, "card" | "summary"]> = [
+      [
+        "https://cdn.example.com/track.mp3",
+        makeMp3WithCover("夜曲", "周杰伦", FAKE_JPEG),
+        "card",
+      ],
+      [
+        "https://cdn.example.com/track.m4a",
+        makeM4aWithCover("晴天", "周杰伦", FAKE_JPEG),
+        "summary",
+      ],
+      [
+        "https://cdn.example.com/track.flac",
+        makeFlacWithCover("稻香", "周杰伦", FAKE_JPEG),
+        "card",
+      ],
+    ];
+
+    for (const [url, bytes, mode] of samples) {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv();
+      env.setMode(mode);
+      const fetchMock = vi.fn().mockResolvedValueOnce(makeRangeResponse(bytes));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await InputPlatformAnalysis.Analysis(`@${url}`, vi.fn());
+
+      expect(fetchMock, url).toHaveBeenCalledTimes(1);
+      expect(env.sent, url).toHaveLength(2);
+      const card = JSON.parse(env.sent[0]);
+      const event = JSON.parse(env.sent[1].slice(2));
+      expect(card.m, url).toContain(`>${makeWebp(2048)}>`);
+      expect(event.c, url).toBe("s://r.iirose.com/i/26/12/3/3/4909-NT.jpg");
+      expect(event.c, url).not.toContain("data:");
+      expect(env.revokeUrlSpy, url).toHaveBeenCalledTimes(1);
+      expect(env.showSpy, url).not.toHaveBeenCalled();
+    }
+
+    // 封面损坏与末档超限：静默回退默认 HTTPS 封面
+    for (const badMode of ["corrupt", "oversize"] as const) {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv(
+        badMode === "corrupt"
+          ? { imageBehavior: "error" }
+          : {
+              webpOutput: (c) =>
+                c.width === 1
+                  ? makeWebp(64)
+                  : makeWebp(DIRECT_MEDIA_PREVIEW_MAX_CHARS + 1),
+            },
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            makeRangeResponse(makeMp3WithCover("坏封面", "测试", FAKE_JPEG)),
+          ),
+      );
+
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/bad.mp3", vi.fn());
+
+      expect(env.sent, badMode).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m, badMode).toContain(`>${AUDIO_COVER}>`);
+      expect(JSON.parse(env.sent[1].slice(2)).c, badMode).toBe(
+        "s://r.iirose.com/i/26/12/3/3/4909-NT.jpg",
+      );
+      expect(env.showSpy, badMode).not.toHaveBeenCalled();
+    }
+  });
+
+  it("矩阵行 2（M4A 超长 moov 缺封面）：头部已有标题与歌手时不因 includeCover 多发尾读，静默回退默认封面", async () => {
+    const env = setupPreviewEnv();
+    const ftyp = isoBox("ftyp", ascii("M4A "), u32be(0), ascii("M4A isom"));
+    const headUdta = isoBox(
+      "udta",
+      isoBox(
+        "meta",
+        u32be(0),
+        isoBox("ilst", makeIlstText("©nam", "超长头部曲"), makeIlstText("©ART", "头部歌手")),
+      ),
+    );
+    const largeMoovTotal = 360 * 1024;
+    const headBuf = new Uint8Array(CONTAINER_HEAD_MAX_BYTES);
+    headBuf.set(ftyp, 0);
+    headBuf.set(u32be(largeMoovTotal), ftyp.byteLength);
+    headBuf.set(ascii("moov"), ftyp.byteLength + 4);
+    headBuf.set(headUdta, ftyp.byteLength + 8);
+    const totalSize = ftyp.byteLength + largeMoovTotal + 1_000_000;
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(makeRangeResponse(headBuf, totalSize));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/huge.m4a", vi.fn());
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(env.sent).toHaveLength(2);
+    expect(JSON.parse(env.sent[0]).m).toContain(`>超长头部曲>头部歌手>${AUDIO_COVER}>`);
+    expect(env.createUrlSpy).not.toHaveBeenCalled();
+    expect(env.showSpy).not.toHaveBeenCalled();
+  });
+
+  it("矩阵行 3 & 4（跨域视频/HLS 抽帧与回退、FLV 与无 CORS 不走代理）：点播 seek、直播首帧、异常清理回退", async () => {
+    // 1. 跨域 MP4 点播：seek 至非 0 秒，卡片 WebP，&1 用视频默认封面
+    {
+      const env = setupPreviewEnv({ probeDuration: 120 });
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
+
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/movie.mp4", vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[1].slice(2)).c).toBe(
+        "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
+      );
+      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      expect(previewVideo?.currentTimeHistory).toEqual([2]);
+      expect(previewVideo?.cleaned).toBe(true);
+    }
+
+    // 2. 跨域 HLS 直播：不 seek，首帧出 WebP，&1 用直播默认封面
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv({ hlsBehavior: "ok" });
+      const liveM3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          url: "https://live.example.com/ch.m3u8",
+          headers: { get: () => null },
+          text: async () => liveM3u8,
+        } as unknown as Response),
+      );
+
+      await InputPlatformAnalysis.Analysis("@https://live.example.com/ch.m3u8", vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[1].slice(2)).c).toBe(
+        "s://r.iirose.com/i/26/12/3/3/4911-CG.jpg",
+      );
+      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      expect(previewVideo?.currentTimeHistory).toEqual([]);
+      expect(previewVideo?.cleaned).toBe(true);
+    }
+
+    // 3. 无 CORS MP4（MediaError）、画布污染（SecurityError）、纯音轨 HLS（0×0）、分片无 CORS HLS（fatal）均清理回退且不走代理抽帧
+    for (const [label, url, cfg, expectedCover] of [
+      [
+        "无 CORS MP4",
+        "https://nocors.example.com/v.mp4",
+        { videoPreviewBehavior: "error" as const },
+        VIDEO_COVER,
+      ],
+      [
+        "画布污染 MP4",
+        "https://taint.example.com/v.webm",
+        { videoPreviewBehavior: "taint" as const },
+        VIDEO_COVER,
+      ],
+      [
+        "纯音轨 HLS",
+        "https://radio.example.com/audio.m3u8",
+        { hlsBehavior: "zero" as const },
+        VIDEO_COVER,
+      ],
+      [
+        "分片无 CORS HLS",
+        "https://seg-nocors.example.com/vod.m3u8",
+        { hlsBehavior: "fatal" as const },
+        VIDEO_COVER,
+      ],
+    ] as const) {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv(cfg);
+      const fetchMock = vi.fn().mockImplementation((reqUrl: string) => {
+        if (reqUrl.endsWith(".m3u8")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            url: reqUrl,
+            headers: { get: () => null },
+            text: async () => "#EXTM3U\n#EXTINF:10.0,\nseg0.ts\n#EXT-X-ENDLIST",
+          } as unknown as Response);
+        }
+        return Promise.reject(new Error("no cors"));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await InputPlatformAnalysis.Analysis(`@${url}`, vi.fn());
+
+      expect(env.sent, label).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m, label).toContain(`>${expectedCover}>`);
+      expect(env.showSpy, label).not.toHaveBeenCalled();
+      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      expect(previewVideo?.cleaned, label).toBe(true);
+    }
+
+    // 4. FLV 绝不抽帧（不创建 crossOrigin="anonymous" 的 <video>）
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: { cancel: vi.fn(async () => {}) },
+        } as unknown as Response),
+      );
+
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/show.flv", vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
+      expect(env.createdVideos).toHaveLength(0);
+      expect(env.showSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it("矩阵行 5 & 6（阶梯降档 + 3 秒与 8 秒预算）：独立 3s 上限与剩余 < 3s / 已耗尽均立即中止清理并回退默认封面", async () => {
+    // 1. 阶梯降档：首两档 > 10240，200px 档 <= 10240 命中进卡片
+    {
+      const env = setupPreviewEnv({
+        webpOutput: (c) => {
+          if (c.width === 1) return makeWebp(64);
+          if (c.width <= 200) return makeWebp(9000);
+          return makeWebp(DIRECT_MEDIA_PREVIEW_MAX_CHARS + 50);
+        },
+      });
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
+
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/step.webm", vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(9000)}>`);
+    }
+
+    // 2. 抽帧耗时 > 3s：到 3000ms 立即清理并回退默认封面，不弹超时提示
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      vi.useFakeTimers();
+      const env = setupPreviewEnv({ videoPreviewBehavior: "hang" });
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
+
+      const pending = InputPlatformAnalysis.Analysis(
+        "@https://slow.example.com/hang.webm",
+        vi.fn(),
+      );
+      await vi.advanceTimersByTimeAsync(DIRECT_MEDIA_PREVIEW_TIMEOUT_MS - 50);
+      expect(env.sent).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(50);
+      await pending;
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
+      expect(env.showSpy).not.toHaveBeenCalled();
+      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      expect(previewVideo?.cleaned).toBe(true);
+    }
+
+    // 3. 8 秒总预算剩余 < 3s（探测花掉 6800ms，只剩 1200ms）：到 1200ms 立刻中止
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      vi.useFakeTimers();
+      const env = setupPreviewEnv({ videoPreviewBehavior: "hang" });
+      vi.spyOn(UrlExtractor, "probeDirectMedia").mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(
+              () =>
+                resolve({
+                  isMedia: true,
+                  type: "video",
+                  duration: 60,
+                  format: "webm",
+                }),
+              6800,
+            );
+          }),
+      );
+
+      const pending = InputPlatformAnalysis.Analysis(
+        "@https://slow.example.com/tight.webm",
+        vi.fn(),
+      );
+      await vi.advanceTimersByTimeAsync(6800 + 1150);
+      expect(env.sent).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(50);
+      await pending;
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
+      expect(env.showSpy).not.toHaveBeenCalled();
+    }
+
+    // 4. 8 秒总预算已耗尽（探测恰好耗满 8000ms）：跳过抽帧不建预览 video，立即回退发出
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      vi.useFakeTimers();
+      const env = setupPreviewEnv({ videoPreviewBehavior: "hang" });
+      vi.spyOn(UrlExtractor, "probeDirectMedia").mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(
+              () =>
+                resolve({
+                  isMedia: true,
+                  type: "video",
+                  duration: 60,
+                  format: "webm",
+                }),
+              8000,
+            );
+          }),
+      );
+
+      const pending = InputPlatformAnalysis.Analysis(
+        "@https://slow.example.com/zero-left.webm",
+        vi.fn(),
+      );
+      await vi.advanceTimersByTimeAsync(8000);
+      await pending;
+
+      expect(env.sent).toHaveLength(2);
+      expect(env.createdVideos).toHaveLength(0);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
+    }
+  });
+
+  it("矩阵行 7（静默档与 Safari 不支持 WebP）：不解码封面也不抽帧，&1 零等待照常发出", async () => {
+    // 1. 静默档：MP3 不解码封面、MP4 不创建抽帧 video，只发 &1
+    {
+      const env = setupPreviewEnv();
+      env.setMode("silent");
+      const mp3Bytes = makeMp3WithCover("静默曲", "歌手", FAKE_JPEG);
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(makeRangeResponse(mp3Bytes)));
+
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/silent.mp3", vi.fn());
+
+      expect(env.createUrlSpy).not.toHaveBeenCalled();
+      expect(env.sent).toHaveLength(1);
+      expect(env.sent[0].startsWith("&1")).toBe(true);
+
+      env.sent.length = 0;
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/silent.webm", vi.fn());
+
+      expect(env.createdVideos.filter((v) => v.crossOrigin === "anonymous")).toHaveLength(0);
+      expect(env.sent).toHaveLength(1);
+      expect(env.sent[0].startsWith("&1")).toBe(true);
+    }
+
+    // 2. Safari（1×1 画布返回 data:image/png;）：不解码封面也不抽帧，卡片用默认封面
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv({
+        webpOutput: () => "data:image/png;base64,iVBORw0KGgo=",
+      });
+      const mp3Bytes = makeMp3WithCover("Safari曲", "歌手", FAKE_JPEG);
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(makeRangeResponse(mp3Bytes)));
+
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/safari.mp3", vi.fn());
+
+      expect(env.createUrlSpy).not.toHaveBeenCalled();
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${AUDIO_COVER}>`);
+
+      env.sent.length = 0;
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/safari.webm", vi.fn());
+
+      expect(env.createdVideos.filter((v) => v.crossOrigin === "anonymous")).toHaveLength(0);
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
+    }
+  });
+
+  it("矩阵行 8（并行批量总结）与边界无回归：等待预览图期间批量点播仍抑制逐卡，完成后仅本条单曲卡片与 &1 成对发出；13.9 与网易云无回归", async () => {
+    vi.useFakeTimers();
+    const env = setupPreviewEnv({
+      videoPreviewBehavior: "delayed",
+      videoDelayMs: 500,
+      probeDuration: 60,
+    });
+    env.setMode("summary");
+
+    const socket = new Socket();
+    let resolveBatchHold!: () => void;
+    const batchHold = new Promise<void>((r) => {
+      resolveBatchHold = r;
+    });
+
+    // 启动一个进行中的批量总结窗口
+    const batchTask = Announce.runBatchAnnounce("歌单A", 3, async () => {
+      // 在直链等待抽帧期间尝试发送批量条目卡片：必须被抑制
+      setTimeout(() => {
+        Announce.sendMediaCard(socket, JSON.stringify({ m: "BATCH_CARD_1" }));
+        socket.send("&1BATCH_EVENT_1");
+      }, 200);
+      // 在直链发送完之后再发一条批量条目卡片：仍必须被抑制
+      setTimeout(() => {
+        Announce.sendMediaCard(socket, JSON.stringify({ m: "BATCH_CARD_2" }));
+        socket.send("&1BATCH_EVENT_2");
+      }, 700);
+      await batchHold;
+    });
+
+    // 同时 @ 一条需抽帧 500ms 的直链
+    const directTask = InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/single.webm",
+      vi.fn(),
+    );
+
+    // 200ms 时：批量第 1 首发出 &1 但不发卡片；直链仍在等预览图尚未发包
+    await vi.advanceTimersByTimeAsync(250);
+    expect(env.sent).toEqual(["&1BATCH_EVENT_1"]);
+
+    // 500ms 时：直链预览图完成，单曲卡片（带 WebP）与 &1 成对发出（卡片在前）
+    await vi.advanceTimersByTimeAsync(300);
+    await directTask;
+    expect(env.sent).toHaveLength(3);
+    expect(JSON.parse(env.sent[1]).m).toContain(`>${makeWebp(2048)}>`);
+    expect(env.sent[2].startsWith("&1")).toBe(true);
+    expect(JSON.parse(env.sent[2].slice(2)).c).toBe(
+      "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
+    );
+
+    // 700ms 时：批量第 2 首仍只发 &1、不发卡片
+    await vi.advanceTimersByTimeAsync(200);
+    resolveBatchHold();
+    await batchTask;
+    expect(env.sent).toHaveLength(4);
+    expect(env.sent[3]).toBe("&1BATCH_EVENT_2");
+    expect(env.sent.join("\n")).not.toContain("BATCH_CARD");
+
+    // 13.9 无回归：即便浏览器支持 WebP，404 带扩展名直链仍直接拦下不抽帧
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetWebpCanvasExportSupportCache();
+    const envBlock = setupPreviewEnv();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        headers: { get: () => null },
+        body: { cancel: vi.fn(async () => {}) },
+      } as unknown as Response),
+    );
+    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/dead.mp4", vi.fn());
+    expect(envBlock.sent).toHaveLength(0);
+    expect(envBlock.showSpy).toHaveBeenCalledWith("直链已失效（404）");
+    expect(envBlock.createdVideos.filter((v) => v.crossOrigin === "anonymous")).toHaveLength(0);
+
+    // 网易云旧平台无回归：不经直链预览提取，照旧走 NetEasePlatform.MOD
+    const modSpy = vi.spyOn(NetEasePlatform, "MOD").mockResolvedValue(undefined as any);
+    vi.spyOn(NetEasePlatform, "getNeteasePlatformData").mockResolvedValue([
+      {
+        title: "晴天",
+        coverImg: "https://p1.music.126.net/cover.jpg",
+        author: "周杰伦",
+        websiteUrl: "https://music.163.com/#/song?id=22770026",
+        duration: 269,
+      },
+    ]);
+    await InputPlatformAnalysis.Analysis(
+      "@https://music.163.com/#/song?id=22770026",
+      vi.fn(),
+    );
+    expect(modSpy).toHaveBeenCalledOnce();
+    expect(modSpy.mock.calls[0][0].coverImg).toBe("https://p1.music.126.net/cover.jpg");
   });
 });

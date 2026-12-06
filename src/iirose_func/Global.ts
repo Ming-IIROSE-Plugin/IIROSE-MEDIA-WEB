@@ -10,9 +10,48 @@ interface HostJQuery {
   css(property: string, value: string): HostJQuery;
 }
 
+interface HostHlsErrorData {
+  readonly fatal?: boolean;
+  readonly type?: string;
+  readonly details?: string;
+}
+
+interface HostHlsInstance {
+  loadSource(url: string): void;
+  attachMedia(media: HTMLMediaElement): void;
+  on(
+    event: string,
+    listener: (event: string, data?: HostHlsErrorData) => void,
+  ): void;
+  off?(
+    event: string,
+    listener: (event: string, data?: HostHlsErrorData) => void,
+  ): void;
+  stopLoad?(): void;
+  detachMedia?(): void;
+  destroy(): void;
+}
+
+interface HostHlsConstructor {
+  new (config?: Readonly<Record<string, unknown>>): HostHlsInstance;
+  isSupported(): boolean;
+  readonly Events?: {
+    readonly ERROR?: string;
+    readonly MANIFEST_PARSED?: string;
+  };
+}
+
 declare global {
   interface Window {
     _alert?: (message: string) => void;
+
+    /** 宿站内置 hls.js 构造器（由 `Init.hls()` 按需加载，复用零依赖） */
+    readonly Hls?: HostHlsConstructor;
+
+    /** 宿站懒加载初始化器（仅声明插件实际调用的只读入口） */
+    readonly Init?: {
+      readonly hls?: () => void;
+    };
 
     /**
      * 宿站账号标识；实测在 messages.html 上下文可直接读取，13 位 hex，
@@ -132,6 +171,10 @@ declare global {
       functionHolderAnimate: number;
       emptyMediaPlayer?: unknown;
       sleepMode?: unknown;
+      readonly init?: {
+        hls?: number;
+      };
+      readonly hlsSupport?: boolean;
     };
 
     functionHolder: HostJQuery;

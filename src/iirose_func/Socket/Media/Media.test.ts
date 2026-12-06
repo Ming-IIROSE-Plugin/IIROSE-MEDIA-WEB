@@ -64,4 +64,51 @@ describe("Socket/Media", () => {
     expect(payload.o).toBe("s://cdn.example.com/track.opus");
     expect(payload.d).toBe(185);
   });
+
+  it("双封面隔离：mediaCard 优先取 cardCover（空白回退 cover），mediaEvent 恒取 cover 且绝不带入 data:", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const media = new Media();
+    const webpPreview = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+    const defaultHttps = "https://r.iirose.com/i/26/12/3/3/4908-O6.jpg";
+
+    // 视频卡片用 cardCover，&1 仍用 defaultHttps
+    const videoData = makeMedia({
+      type: "video",
+      origin: "video",
+      cover: defaultHttps,
+      cardCover: webpPreview,
+    });
+    const videoCard = JSON.parse(media.mediaCard(videoData));
+    const videoEvent = JSON.parse(media.mediaEvent(videoData).slice(2));
+    expect(videoCard.m).toContain(`>${webpPreview}>`);
+    expect(videoCard.m).not.toContain(defaultHttps);
+    expect(videoEvent.c).toBe("s://r.iirose.com/i/26/12/3/3/4908-O6.jpg");
+    expect(videoEvent.c).not.toContain("data:");
+
+    // 音频卡片用 cardCover（含前后空白 trim），&1 仍用 defaultHttps
+    const audioHttps = "https://r.iirose.com/i/26/12/3/3/4909-NT.jpg";
+    const audioData = makeMedia({
+      type: "music",
+      origin: null,
+      cover: audioHttps,
+      cardCover: `  ${webpPreview}  `,
+    });
+    const audioCard = JSON.parse(media.mediaCard(audioData));
+    const audioEvent = JSON.parse(media.mediaEvent(audioData).slice(2));
+    expect(audioCard.m).toContain(`>${webpPreview}>`);
+    expect(audioCard.m).not.toContain(audioHttps);
+    expect(audioEvent.c).toBe("s://r.iirose.com/i/26/12/3/3/4909-NT.jpg");
+    expect(audioEvent.c).not.toContain("data:");
+
+    // cardCover 为空或纯空白时回退 cover
+    const blankCard = JSON.parse(
+      media.mediaCard(makeMedia({ cover: defaultHttps, cardCover: "   " })),
+    );
+    expect(blankCard.m).toContain(`>${defaultHttps}>`);
+
+    const missingCard = JSON.parse(
+      media.mediaCard(makeMedia({ cover: defaultHttps, cardCover: undefined })),
+    );
+    expect(missingCard.m).toContain(`>${defaultHttps}>`);
+  });
 });

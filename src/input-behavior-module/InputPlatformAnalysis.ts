@@ -10,6 +10,13 @@ import {
   type DirectMediaContainerTags,
   resolveDirectMediaMetadata,
 } from "../tools/directMediaMetadata";
+import {
+  DIRECT_MEDIA_PREVIEW_TIMEOUT_MS,
+  extractDirectMediaCardPreview,
+  inferPreviewFormat,
+  isAudioEmbeddedCoverFormat,
+  supportsWebpCanvasExport,
+} from "../tools/directMediaPreview";
 import { MAX_DIRECT_MEDIA_DURATION } from "../tools/parseMediaMetaData";
 import {
   type DirectMediaBlock,
@@ -22,6 +29,7 @@ import { Announce } from "../iirose_func/Socket/Announce";
 import { Media } from "../iirose_func/Socket/Media";
 import { Socket } from "../iirose_func/Socket";
 import { isPanelOpen } from "../listener/panelPresence";
+import { PluginSettings } from "../settings/pluginSettings/PluginSettings";
 
 export interface DirectMediaAssemblyInput {
   extracted: ExtractedUrlInfo;
@@ -35,6 +43,11 @@ export interface DirectMediaAssemblyInput {
    * Entry 7 只进聊天卡片的预览图不走这个字段。
    */
   cover?: string;
+  /**
+   * Entry 7 聊天卡片专用预览图（≤ 10 KiB WebP DataURL）：
+   * 仅透传给 `MediaData.cardCover`（只进 `Media.mediaCard`），绝不影响 `MediaData.cover`。
+   */
+  cardCover?: string;
 }
 
 /**
@@ -78,6 +91,7 @@ export class InputPlatformAnalysis {
     probeResult,
     containerTags,
     cover,
+    cardCover,
   }: DirectMediaAssemblyInput): MediaData {
     const type = probeResult.type || "music";
     const metadata = resolveDirectMediaMetadata({
@@ -106,11 +120,14 @@ export class InputPlatformAnalysis {
         : 0;
     const duration = rawDuration > 0 ? Math.max(1, Math.round(rawDuration)) : 0;
 
+    const resolvedCardCover = cardCover?.trim() || undefined;
+
     return {
       type,
       name: metadata.title,
       singer: metadata.singer,
       cover: resolvedCover,
+      ...(resolvedCardCover ? { cardCover: resolvedCardCover } : {}),
       link: resolvedUrl,
       url: probeResult.playbackUrl || resolvedUrl,
       duration,
@@ -219,6 +236,13 @@ export class InputPlatformAnalysis {
       }
 
       if (probeResult.isMedia) {
+        const announceMode = PluginSettings.getPluginSetting()?.announceMode;
+        const wantCardPreview =
+          announceMode !== "silent" && supportsWebpCanvasExport();
+        const previewFormat = inferPreviewFormat(resolvedUrl, probeResult.format);
+        const includeEmbeddedCover =
+          wantCardPreview && isAudioEmbeddedCoverFormat(previewFormat);
+
         let containerTags: DirectMediaContainerTags | undefined;
         // 容器头读拿到的第一个 404 / 410；续读、尾读的不算（可能打到跳转后的一次性地址）
         const headGone: { status?: 404 | 410 } = {};
@@ -231,7 +255,7 @@ export class InputPlatformAnalysis {
               contentLength: probeResult.contentLength,
               isLive: probeResult.isLive,
               timeoutMs: remainingMs,
-              includeCover: false,
+              includeCover: includeEmbeddedCover,
               onGone: (status) => {
                 if (headGone.status === undefined) headGone.status = status;
               },
@@ -253,11 +277,44 @@ export class InputPlatformAnalysis {
           return;
         }
 
+        // Entry 7：聊天卡片真预览图提取放在 runSingleAnnounce 之外，
+        // 避免等待期间放行并行「批量总结」批次的逐条卡片
+        let cardCover: string | undefined;
+        if (wantCardPreview) {
+          const previewBudgetMs = Math.min(
+            DIRECT_MEDIA_PREVIEW_TIMEOUT_MS,
+            probeDeadline - Date.now(),
+          );
+          if (previewBudgetMs > 0) {
+            try {
+              const previewDuration = isTrustedDirectMediaDuration(
+                probeResult.duration,
+              )
+                ? probeResult.duration
+                : isTrustedDirectMediaDuration(containerTags?.duration)
+                  ? containerTags.duration
+                  : undefined;
+              cardCover = await extractDirectMediaCardPreview({
+                url: resolvedUrl,
+                type: probeResult.type || "music",
+                format: previewFormat,
+                isLive: probeResult.isLive,
+                duration: previewDuration,
+                embeddedCover: containerTags?.cover,
+                timeoutMs: previewBudgetMs,
+              });
+            } catch {
+              cardCover = undefined;
+            }
+          }
+        }
+
         const mediaData = this.buildDirectMediaData({
           extracted,
           resolvedUrl,
           probeResult,
           containerTags,
+          cardCover,
         });
 
         const media = new Media();

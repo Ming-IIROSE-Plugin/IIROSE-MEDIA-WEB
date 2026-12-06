@@ -2544,7 +2544,8 @@ export async function probeContainerMetadata(
           }
         } else if (
           remain > CONTAINER_TAIL_MAX_BYTES &&
-          (!tags.title || !tags.artist || (includeCover && !tags.cover))
+          // 仅因缺封面绝不单独补读超大 moov 尾段（Entry 7 零额外请求红线）
+          (!tags.title || !tags.artist)
         ) {
           const tailEnd =
             head.totalSize !== undefined

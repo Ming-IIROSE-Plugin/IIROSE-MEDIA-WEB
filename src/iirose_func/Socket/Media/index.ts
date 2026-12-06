@@ -161,9 +161,10 @@ export class Media {
     const medianame = encodeHTML(media.name);
     const mediasinger = encodeHTML(media.singer);
     const mediacolor = encodeHTML(media.color);
+    const cardCover = media.cardCover?.trim() || media.cover;
     if (media.type === "video") {
       const data = {
-        m: `m__4${typeMap[t]}>${medianame}>${mediasinger}>${media.cover}>${mediacolor}>>${parseBitrate(media.bitRate)}>>${durationToText(media.duration)}`,
+        m: `m__4${typeMap[t]}>${medianame}>${mediasinger}>${cardCover}>${mediacolor}>>${parseBitrate(media.bitRate)}>>${durationToText(media.duration)}`,
         mc: media.color,
         i: timestamp,
       };
@@ -171,7 +172,7 @@ export class Media {
       return JSON.stringify(data);
     } else {
       const data = {
-        m: `m__4${typeMap[t]}>${medianame}>${mediasinger}>${media.cover}>${mediacolor}>${parseBitrate(media.bitRate)}`,
+        m: `m__4${typeMap[t]}>${medianame}>${mediasinger}>${cardCover}>${mediacolor}>${parseBitrate(media.bitRate)}`,
         mc: media.color,
         i: timestamp,
       };
