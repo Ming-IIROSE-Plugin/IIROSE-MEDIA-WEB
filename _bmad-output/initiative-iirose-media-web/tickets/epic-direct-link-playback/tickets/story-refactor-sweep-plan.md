@@ -73,6 +73,11 @@ context:
 
 - 2026-12-06：完成 Epic 13 纯清扫——从 `parseMediaMetaData.ts` 导出并统一复用 `parseHttpUrl` / `parsePositiveInt` / `isAbortLikeError` / `createTimeoutSignal` / `DEFAULT_MEDIA_PROBE_TIMEOUT_MS`，删 `containerMetadata.ts` 死判断 `tagTruncated` 并合并 `parseLeadingId3v2Stack`，抽取 `resolveTrustedDuration` 与 `resolveMediaTypeKey`，移除 `Socket/Media` 刷屏 `console.log` 与旧 `&0` 注释代码，补齐 6 个测试文件的矩阵边界单测并对齐 `direct-link-metadata-matrix.md`、`docs/deployment/tencent-cloud-functions.md`、`AGENTS.md` 及 `deferred-work.md`（工单原文按流程未改）。
 - 2026-12-06：Quick 审查检出 2 处 `low` 细节（`createTimeoutSignal` 用例漏断言监听器移除与 `vi.getTimerCount() === 0`；矩阵 §4.2 容器名单漏列 `OGA / OPUS`），已修补复验：定向 10 文件 346/346、全量 `npm test` 103 文件 1,966/1,966、`npm run build` 退出码 0（`dist/bundle.js` 537.30 kB / gzip 163.35 kB），且 `git diff --name-only` 不含 `cloud/cors-anywhere/app.js`、`RadioPlatform.ts` 与任何工单文件。
+- 2026-12-06：推送 `8257ce3b` 后 CI（`47697385361`：`build` / `deploy-bundle` / `deploy-sync`）全绿上线；在 `Forestia`（`5b7ab839ad055`、Chrome、`announceMode: "card"`）实测音频、视频与直播三类直链回归全部通过：
+  - 带封面 MP3（`108 ms`）：卡片 `240×240` `data:image/webp`（`10,039` 字符）、歌手 `Beth Hart & Joe Bonamassa`、`d: 2`、`&1.c` 与 `#shareMediaAvatar` 为音频默认 HTTPS 封面（`1024×1024`），`<audio>` 起播推进（`currentTime: 0.13`）。
+  - 跨域 MP4（`308 ms`）：卡片 `240×240` `data:image/webp`（`2,539` 字符）、副标题 `githubusercontent.com · MP4`、`d: 30`、`&1.c` 与 `#shareMediaAvatar` 为视频默认 HTTPS 封面（`1024×1024`），`<video>` 起播推进（`854×480`、`currentTime: 0.28`）。
+  - Mux 直播 HLS（`1,840 ms`）：卡片 `240×240` `data:image/webp`（`6,779` 字符）、副标题 `直播 · mux.com`、`d: 21600`、`&1.c` 与 `#shareMediaAvatar` 为直播默认 HTTPS 封面（`1024×1024`），`<video>` 真实出画推进（`1280×720`、`currentTime: 17.83`）。
+  - 全程零插件错误提示、控制台零 `m__4`/`&1`/`data:image/webp` 发包日志；结束经 `cut all` 清空队列（`isShareMediaPlaying() === false`）并退回大厅 `5ce6a4b520a90`。
 
 ## Plan Change Log
 
