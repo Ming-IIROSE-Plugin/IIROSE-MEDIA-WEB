@@ -164,6 +164,11 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 
 ## Implementation Notes
 
+- 2026-12-06 第 1 次真站实测（提交 `b92d60e0`，CI `47675005058` 全绿上线，Forestia 房）：AC1 ①–⑧ 与 AC2 全部回归通过（大 MP4 `10.48 MB` 探测仅拉 256 KiB；直播 m3u8 标「直播」且 `d: 21600`；拒 HEAD 与 302 无扩展名补 `#ext=.mp3` 并起播；网易云与 B 站正常起播）。唯一未起播的是 AC1 ⑨ 开了跨域的 `bbb.flv`：对照实测发现宿站收到 `d: 0` 会将 `shareMediaDuration` 置为 `"0"` 并立即结束播放，把同一条 `bbb.flv` 改为 `d: 30` 直发后 `flv.js` 立刻正常出画（`852×480`、`0.78s → 6.80s`、`174` 帧）。
+- 2026-12-06 维护者决定（方案 A + 不支持格式直接拦截提示）：
+  1. FLV 在现有直连 2xx GET 响应里顺手流式读取开头 ≤16 KiB 解析 AMF0 `onMetaData` 的 `duration`（不增网络请求、读到即取消流）：点播取整（保底 1s），无有效时长的合法 FLV（如 HTTP-FLV 直播流）按直播 `21600s`（`isLive: true`）；非 2xx（如 401/403/5xx）与代理 403/reject 照旧按 `d: 0` 发出。
+  2. 宿站明确播不了的媒体格式（`.mpd` / `.wma` / `.ape` / `.amr` / `.dsf` / `.dff` / `.wmv` / `.avi` / `.rmvb` / `.rm` / `.mid` / `.midi` 及对应不支持 MIME）改为 `blocked: { reason: "unsupported", format }`，不再交还宿站公屏，直接给点播者提示「房间暂不支持播放该格式（XXX）」（不列 `.ts`，普通网页链接照旧交还宿站）。
+
 ## Plan Change Log
 
 ### 2026-12-04 第 1 轮审查后重做（R1-1 bad_plan、R1-2 intent_gap）

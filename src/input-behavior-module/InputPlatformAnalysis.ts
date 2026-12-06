@@ -51,13 +51,19 @@ function isTrustedDirectMediaDuration(value: unknown): value is number {
 }
 
 /**
- * 直链在发送前被拦下时给点播者的提示（Entry 9）。两句文案只在这里产出；
- * 失效提示带实际拿到的状态码（括号是全角），是维护者定的例外。
+ * 直链在发送前被拦下时给点播者的提示（Entry 9）。三类文案只在这里产出；
+ * 失效提示带实际拿到的状态码、不支持格式带格式标识（括号均为全角），是维护者定的例外。
  */
 export function directMediaBlockedMessage(block: DirectMediaBlock): string {
-  return block.reason === "gone"
-    ? `直链已失效（${block.status}）`
-    : "源站未开放跨域，房间里播不了";
+  if (block.reason === "gone") {
+    return `直链已失效（${block.status}）`;
+  }
+  if (block.reason === "unsupported") {
+    return block.format
+      ? `房间暂不支持播放该格式（${block.format}）`
+      : "房间暂不支持播放该媒体格式";
+  }
+  return "源站未开放跨域，房间里播不了";
 }
 
 export class InputPlatformAnalysis {

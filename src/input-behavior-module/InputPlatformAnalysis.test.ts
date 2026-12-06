@@ -185,7 +185,8 @@ describe("直链点播链路与交接边界", () => {
     expect(originalMethod).not.toHaveBeenCalled();
   });
 
-  it("不支持格式（.mpd/.wma）不发破损点播，透传宿站原生处理", async () => {
+  it("不支持格式（.mpd/.wma）直接拦下并提示，不发破损点播、不交还宿站公屏", async () => {
+    const showSpy = vi.spyOn(ShowMessage, "show").mockImplementation(() => {});
     const sendSpy = vi.spyOn(Socket.prototype, "send").mockImplementation(() => {});
     const originalMethod = vi.fn();
 
@@ -198,8 +199,12 @@ describe("直链点播链路与交接边界", () => {
       originalMethod,
     );
 
+    expect(showSpy.mock.calls).toEqual([
+      ["房间暂不支持播放该格式（MPD）"],
+      ["房间暂不支持播放该格式（WMA）"],
+    ]);
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(originalMethod).toHaveBeenCalledTimes(2);
+    expect(originalMethod).not.toHaveBeenCalled();
   });
 
   it("buildDirectMediaData 作为下游交接入口保底输出整数时长、分离 url/link、Entry 4 容器覆写、三态默认封面与显式封面覆写", () => {
@@ -2101,6 +2106,119 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       );
       expect(event).toMatchObject({ d: 126 });
       expect(net.requests).toHaveLength(1);
+    });
+
+    function buildFlvBytes(durationSec?: number): Uint8Array {
+      const amfStr = (s: string) => {
+        const b = Array.from(new TextEncoder().encode(s));
+        return [(b.length >> 8) & 0xff, b.length & 0xff, ...b];
+      };
+      const payload: number[] = [
+        0x02,
+        ...amfStr("onMetaData"),
+        0x08,
+        0, 0, 0, durationSec === undefined ? 0 : 1,
+      ];
+      if (durationSec !== undefined) {
+        const buf = new ArrayBuffer(8);
+        new DataView(buf).setFloat64(0, durationSec, false);
+        payload.push(...amfStr("duration"), 0x00, ...new Uint8Array(buf));
+      }
+      payload.push(0x00, 0x00, 0x09);
+      const len = payload.length;
+      return new Uint8Array([
+        0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9,
+        0, 0, 0, 0,
+        18, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff,
+        0, 0, 0, 0, 0, 0, 0,
+        ...payload,
+      ]);
+    }
+
+    it("开了跨域的点播 FLV：从直连响应头解出真实时长（整数秒），不再发 d: 0", async () => {
+      const url = "https://media.example.org/vod/bbb.flv";
+      net.direct(url, { status: 200, body: buildFlvBytes(33.033) });
+
+      const { card, event } = expectSent(await at(url));
+      expect(net.requests).toEqual([
+        { route: "direct", target: url, method: "GET" },
+      ]);
+      expect(videoProbeSpy).not.toHaveBeenCalled();
+      expect(card.m).toBe(
+        `m__4=1>bbb>example.org · FLV>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>33秒`,
+      );
+      expect(event).toMatchObject({ n: "bbb", r: "example.org · FLV", d: 33 });
+    });
+
+    it("开了跨域的直播 FLV（onMetaData duration=0 或无 duration）：按 21600s 直播流发出", async () => {
+      const url = "https://media.example.org/live/stream";
+      net.proxy(url, {
+        status: 200,
+        headers: { "content-type": "video/x-flv" },
+      });
+      net.direct(url, { status: 200, body: buildFlvBytes(0) });
+
+      const { card, event } = expectSent(await at(url));
+      expect(card.m).toBe(
+        `m__4=1>example.org · 直播流>直播 · example.org>${LIVE_COVER}>${LIVE_COLOR}>>1080>>6小时`,
+      );
+      expect(event).toMatchObject({
+        d: LIVE_STREAM_DEFAULT_DURATION,
+        r: "直播 · example.org",
+        s: "s://media.example.org/live/stream#ext=.flv",
+      });
+    });
+  });
+
+  describe("明确不支持的媒体格式 → 直接拦下提示、不发消息也不交还宿站", () => {
+    it("显式不支持扩展名（.mpd / .wma / .wmv / .avi / .rmvb / .midi）：零网络请求直接提示", async () => {
+      for (const [ext, label] of [
+        ["mpd", "MPD"],
+        ["wma", "WMA"],
+        ["wmv", "WMV"],
+        ["avi", "AVI"],
+        ["rmvb", "RMVB"],
+        ["midi", "MIDI"],
+      ] as const) {
+        fresh();
+        const url = `https://cdn.example.com/media/file.${ext}`;
+        expectBlocked(await at(url), `房间暂不支持播放该格式（${label}）`);
+        expect(net.requests, ext).toEqual([]);
+      }
+    });
+
+    it("无扩展名但返回不支持媒体 MIME（DASH / WMA）：拦下提示", async () => {
+      const url = "https://cdn.example.com/stream/dash-manifest";
+      net.proxy(url, {
+        status: 200,
+        headers: { "content-type": "application/dash+xml" },
+      });
+      expectBlocked(await at(url), "房间暂不支持播放该格式（DASH）");
+
+      fresh();
+      const wmaUrl = "https://cdn.example.com/stream/legacy-audio";
+      net.proxy(wmaUrl, {
+        status: 200,
+        headers: { "content-type": "audio/x-ms-wma" },
+      });
+      expectBlocked(await at(wmaUrl), "房间暂不支持播放该格式（WMA）");
+    });
+
+    it("普通网页链接与 .ts 代码文件链接不误拦，照旧交还宿站", async () => {
+      const pageUrl = "https://example.com/article";
+      net.proxy(pageUrl, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+      expectHandedBack(await at(pageUrl), pageUrl);
+
+      fresh();
+      const tsUrl = "https://github.com/org/repo/blob/main/index.ts";
+      net.proxy(tsUrl, {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+      expectHandedBack(await at(tsUrl), tsUrl);
     });
   });
 });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SendFetch } from "../Api";
 import {
   LIVE_STREAM_DEFAULT_DURATION,
+  parseFlvHeaderDuration,
   ParseMediaMetaData,
 } from "./parseMediaMetaData";
 
@@ -751,6 +752,213 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         }),
       ).resolves.toEqual({ timedOut: true });
       expect(none).not.toHaveBeenCalled();
+    });
+
+    function amf0String(str: string): number[] {
+      const bytes = Array.from(new TextEncoder().encode(str));
+      return [(bytes.length >> 8) & 0xff, bytes.length & 0xff, ...bytes];
+    }
+
+    function amf0Double(num: number): number[] {
+      const buf = new ArrayBuffer(8);
+      new DataView(buf).setFloat64(0, num, false);
+      return Array.from(new Uint8Array(buf));
+    }
+
+    function makeFlvWithMeta(options: {
+      containerType?: 0x08 | 0x03;
+      props?: Array<[string, number[]]>;
+      declaredTagSize?: number;
+      tagType?: number;
+    }): Uint8Array {
+      const header = [0x46, 0x4c, 0x56, 0x01, 0x05, 0x00, 0x00, 0x00, 0x09];
+      const prevTag0 = [0x00, 0x00, 0x00, 0x00];
+      const tagType = options.tagType ?? 18;
+      let payload: number[] = [];
+      if (tagType === 18) {
+        const containerType = options.containerType ?? 0x08;
+        payload = [0x02, ...amf0String("onMetaData"), containerType];
+        if (containerType === 0x08) {
+          const count = options.props?.length ?? 0;
+          payload.push(
+            (count >>> 24) & 0xff,
+            (count >>> 16) & 0xff,
+            (count >>> 8) & 0xff,
+            count & 0xff,
+          );
+        }
+        for (const [k, v] of options.props ?? []) {
+          payload.push(...amf0String(k), ...v);
+        }
+        payload.push(0x00, 0x00, 0x09);
+      } else {
+        payload = [0x17, 0x00, 0x00, 0x00, 0x00];
+      }
+      const dataSize = options.declaredTagSize ?? payload.length;
+      const tagHeader = [
+        tagType,
+        (dataSize >> 16) & 0xff,
+        (dataSize >> 8) & 0xff,
+        dataSize & 0xff,
+        0, 0, 0, 0,
+        0, 0, 0,
+      ];
+      return new Uint8Array([...header, ...prevTag0, ...tagHeader, ...payload]);
+    }
+
+    it("FLV 头部解析：点播 onMetaData 取整时长、超长 tag 提前截停、直播 duration=0 / 缺字段 / 直接音视频 tag 均判直播", () => {
+      const vod = makeFlvWithMeta({
+        props: [
+          ["width", [0x00, ...amf0Double(852)]],
+          ["encoder", [0x02, ...amf0String("Lavf57")]],
+          ["stereo", [0x01, 1]],
+          ["duration", [0x00, ...amf0Double(33.033)]],
+        ],
+      });
+      expect(parseFlvHeaderDuration(vod, true)).toEqual({
+        kind: "vod",
+        duration: 33,
+      });
+
+      // Object 类型（0x03）+ 短于 1 秒的点播时长保底 1 秒
+      const shortVod = makeFlvWithMeta({
+        containerType: 0x03,
+        props: [["duration", [0x00, ...amf0Double(0.4)]]],
+      });
+      expect(parseFlvHeaderDuration(shortVod, true)).toEqual({
+        kind: "vod",
+        duration: 1,
+      });
+
+      // 声明超大 ScriptData（如含 100 KB keyframes）但 duration 在前部：不等完整 tag 立即出结果
+      const hugeKeyframes = makeFlvWithMeta({
+        declaredTagSize: 120 * 1024,
+        props: [["duration", [0x00, ...amf0Double(125.6)]]],
+      });
+      expect(parseFlvHeaderDuration(hugeKeyframes, false)).toEqual({
+        kind: "vod",
+        duration: 126,
+      });
+
+      // duration === 0 或缺少 duration 或首 tag 直接是视频：均为直播流
+      expect(
+        parseFlvHeaderDuration(
+          makeFlvWithMeta({ props: [["duration", [0x00, ...amf0Double(0)]]] }),
+          false,
+        ),
+      ).toEqual({ kind: "live" });
+      expect(
+        parseFlvHeaderDuration(
+          makeFlvWithMeta({ props: [["width", [0x00, ...amf0Double(1280)]]] }),
+          false,
+        ),
+      ).toEqual({ kind: "live" });
+      expect(
+        parseFlvHeaderDuration(makeFlvWithMeta({ tagType: 9 }), false),
+      ).toEqual({ kind: "live" });
+
+      // 非 FLV 字节返回 not_flv
+      expect(
+        parseFlvHeaderDuration(new TextEncoder().encode("<html>hi</html>"), true),
+      ).toEqual({ kind: "not_flv" });
+      expect(
+        parseFlvHeaderDuration(new Uint8Array([0x46, 0x4c, 0x56]), true),
+      ).toEqual({ kind: "not_flv" });
+    });
+
+    it("直连 2xx FLV 流式读头：分片送达可解出点播时长并在拿完即取消流；直播流返回 21600s；挂起仍受 8s 超时约束", async () => {
+      const vod = makeFlvWithMeta({
+        props: [["duration", [0x00, ...amf0Double(33.033)]]],
+      });
+      let pullCount = 0;
+      let cancelled = false;
+      const vodStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pullCount++;
+            if (pullCount === 1) controller.enqueue(vod.subarray(0, 20));
+            else if (pullCount === 2) controller.enqueue(vod.subarray(20));
+            else controller.enqueue(new Uint8Array(4096));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          body: vodStream,
+        } as unknown as Response),
+      );
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target),
+      ).resolves.toEqual({
+        httpStatus: 200,
+        duration: 33,
+        isLive: false,
+      });
+      expect(pullCount).toBe(2);
+      expect(cancelled).toBe(true);
+
+      // 持续 HTTP-FLV 直播流：首包 onMetaData duration=0，立刻判直播并取消流
+      const live = makeFlvWithMeta({
+        props: [["duration", [0x00, ...amf0Double(0)]]],
+      });
+      let liveCancelled = false;
+      const liveStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(live);
+        },
+        cancel() {
+          liveCancelled = true;
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          body: liveStream,
+        } as unknown as Response),
+      );
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target),
+      ).resolves.toEqual({
+        httpStatus: 200,
+        duration: LIVE_STREAM_DEFAULT_DURATION,
+        isLive: true,
+      });
+      expect(liveCancelled).toBe(true);
+
+      // 拿到 200 响应头后流挂起不给字节：到期 timedOut 并取消流
+      vi.useFakeTimers();
+      let stallCancelled = false;
+      const stallStream = new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise(() => {});
+        },
+        cancel() {
+          stallCancelled = true;
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          body: stallStream,
+        } as unknown as Response),
+      );
+      const pending = ParseMediaMetaData.probeFlvReachability(target, {
+        timeoutMs: 3000,
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(pending).resolves.toEqual({ timedOut: true });
+      expect(stallCancelled).toBe(true);
     });
   });
 });

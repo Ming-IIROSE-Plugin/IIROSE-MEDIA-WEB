@@ -9,6 +9,10 @@ export const MAX_DIRECT_MEDIA_DURATION = 86400;
 export const DEFAULT_MEDIA_PROBE_TIMEOUT_MS = 8000;
 export const MAX_M3U8_REDIRECT_DEPTH = 3;
 const M3U8_PROXY_MAX_BYTES = 1024 * 1024;
+const FLV_HEADER_MAX_BYTES = 16 * 1024;
+const AMF0_MAX_DEPTH = 8;
+const AMF0_MAX_PROPS = 256;
+const AMF0_MAX_ARRAY_LEN = 4096;
 
 export interface MediaDurationProbeResult {
   duration: number;
@@ -28,16 +32,338 @@ export interface MediaDurationProbeResult {
 }
 
 /**
- * FLV 轻读结果（Entry 9）：
+ * FLV 轻读结果（Entry 9 + FLV 头时长补齐）：
  * - `timedOut`：超时或被中止；
  * - `httpStatus`：直连拿到的状态码（拿到什么都原样带回），或直连被拦后代理回的非 2xx 状态码；
- * - `corsBlocked`：直连被拦、代理回了 2xx，即源站没开跨域。
+ * - `corsBlocked`：直连被拦、代理回了 2xx，即源站没开跨域；
+ * - `duration` / `isLive`：直连拿到 2xx 合法 FLV 响应时，从开头 ≤16 KiB 的 AMF0 `onMetaData` 解出的点播时长（秒，已取整），或无有效时长时的直播兜底（21600s / `isLive: true`）。
  * 直连被拦、代理也 reject 时三项都没有。
  */
 export interface FlvReachabilityResult {
   timedOut?: true;
   httpStatus?: number;
   corsBlocked?: true;
+  duration?: number;
+  isLive?: boolean;
+}
+
+export type FlvHeaderParseResult =
+  | { kind: "need_more" }
+  | { kind: "not_flv" }
+  | { kind: "vod"; duration: number }
+  | { kind: "live" };
+
+const amf0TextDecoder = new TextDecoder("utf-8");
+
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] << 8) | bytes[offset + 1];
+}
+
+function readUint24BE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] << 16) | (bytes[offset + 1] << 8) | bytes[offset + 2];
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+function readFloat64BE(bytes: Uint8Array, offset: number): number {
+  const view = new DataView(
+    bytes.buffer,
+    bytes.byteOffset + offset,
+    8,
+  );
+  return view.getFloat64(0, false);
+}
+
+/**
+ * 跳过一个 AMF0 值：返回跳过后的偏移；`-1` 表示字节不足，`-2` 表示不支持或损坏。
+ */
+function skipAmf0Value(
+  bytes: Uint8Array,
+  valType: number,
+  offset: number,
+  depth: number,
+): number {
+  switch (valType) {
+    case 0x00: // Number (8B)
+      return offset + 8 <= bytes.length ? offset + 8 : -1;
+    case 0x01: // Boolean (1B)
+      return offset + 1 <= bytes.length ? offset + 1 : -1;
+    case 0x02: {
+      // String (UI16 len + bytes)
+      if (offset + 2 > bytes.length) return -1;
+      const len = readUint16BE(bytes, offset);
+      return offset + 2 + len <= bytes.length ? offset + 2 + len : -1;
+    }
+    case 0x05: // Null
+    case 0x06: // Undefined
+      return offset;
+    case 0x07: // Reference (UI16)
+      return offset + 2 <= bytes.length ? offset + 2 : -1;
+    case 0x0b: // Date (8B double + 2B tz)
+      return offset + 10 <= bytes.length ? offset + 10 : -1;
+    case 0x0c: // Long String
+    case 0x0f: {
+      // XML Document
+      if (offset + 4 > bytes.length) return -1;
+      const len = readUint32BE(bytes, offset);
+      return offset + 4 + len <= bytes.length ? offset + 4 + len : -1;
+    }
+    case 0x03: // Object
+    case 0x08: {
+      // ECMA Array
+      if (depth >= AMF0_MAX_DEPTH) return -2;
+      let pos = offset;
+      if (valType === 0x08) {
+        if (pos + 4 > bytes.length) return -1;
+        pos += 4;
+      }
+      for (let i = 0; i < AMF0_MAX_PROPS; i++) {
+        if (pos + 2 > bytes.length) return -1;
+        const keyLen = readUint16BE(bytes, pos);
+        pos += 2;
+        if (keyLen === 0) {
+          if (pos + 1 > bytes.length) return -1;
+          return bytes[pos] === 0x09 ? pos + 1 : -2;
+        }
+        if (pos + keyLen + 1 > bytes.length) return -1;
+        pos += keyLen;
+        const propType = bytes[pos++];
+        const next = skipAmf0Value(bytes, propType, pos, depth + 1);
+        if (next < 0) return next;
+        pos = next;
+      }
+      return -2;
+    }
+    case 0x0a: {
+      // Strict Array
+      if (depth >= AMF0_MAX_DEPTH) return -2;
+      if (offset + 4 > bytes.length) return -1;
+      const count = readUint32BE(bytes, offset);
+      if (count > AMF0_MAX_ARRAY_LEN) return -2;
+      let pos = offset + 4;
+      for (let i = 0; i < count; i++) {
+        if (pos + 1 > bytes.length) return -1;
+        const itemType = bytes[pos++];
+        const next = skipAmf0Value(bytes, itemType, pos, depth + 1);
+        if (next < 0) return next;
+        pos = next;
+      }
+      return pos;
+    }
+    default:
+      return -2;
+  }
+}
+
+/**
+ * 从 ScriptData 标签体解析 AMF0 `onMetaData` 的 `duration` 字段。
+ * 只要读到有效 `duration` 立即返回，不必等尾部可能很大的 `keyframes` 数组。
+ */
+function parseAmf0OnMetaDataDuration(
+  payload: Uint8Array,
+  tagComplete: boolean,
+): "not_metadata" | FlvHeaderParseResult {
+  const doneOrNeedMore = (): FlvHeaderParseResult =>
+    tagComplete ? { kind: "live" } : { kind: "need_more" };
+
+  if (payload.length < 3) return doneOrNeedMore();
+  if (payload[0] !== 0x02) return "not_metadata";
+  const nameLen = readUint16BE(payload, 1);
+  if (3 + nameLen > payload.length) return doneOrNeedMore();
+  const eventName = amf0TextDecoder.decode(payload.subarray(3, 3 + nameLen));
+  if (eventName !== "onMetaData") return "not_metadata";
+
+  let pos = 3 + nameLen;
+  if (pos >= payload.length) return doneOrNeedMore();
+  const containerType = payload[pos++];
+  if (containerType === 0x08) {
+    if (pos + 4 > payload.length) return doneOrNeedMore();
+    pos += 4;
+  } else if (containerType !== 0x03) {
+    return { kind: "live" };
+  }
+
+  for (let i = 0; i < AMF0_MAX_PROPS; i++) {
+    if (pos + 2 > payload.length) return doneOrNeedMore();
+    const keyLen = readUint16BE(payload, pos);
+    pos += 2;
+    if (keyLen === 0) {
+      if (pos + 1 > payload.length) return doneOrNeedMore();
+      return { kind: "live" };
+    }
+    if (pos + keyLen + 1 > payload.length) return doneOrNeedMore();
+    const key = amf0TextDecoder.decode(payload.subarray(pos, pos + keyLen));
+    pos += keyLen;
+    const valType = payload[pos++];
+
+    if (key === "duration" && valType === 0x00) {
+      if (pos + 8 > payload.length) return doneOrNeedMore();
+      const raw = readFloat64BE(payload, pos);
+      if (
+        Number.isFinite(raw) &&
+        raw > 0 &&
+        raw <= MAX_DIRECT_MEDIA_DURATION
+      ) {
+        return { kind: "vod", duration: Math.max(1, Math.round(raw)) };
+      }
+      return { kind: "live" };
+    }
+
+    const next = skipAmf0Value(payload, valType, pos, 1);
+    if (next === -1) return doneOrNeedMore();
+    if (next === -2) return { kind: "live" };
+    pos = next;
+  }
+
+  return { kind: "live" };
+}
+
+/**
+ * 解析 FLV 响应开头字节中的时长信息：
+ * - 非 `FLV\x01` 头返回 `not_flv`；
+ * - 在 `onMetaData` 中读到 `(0, 24h]` 有限时长返回 `vod`（已取整，最小 1 秒）；
+ * - 合法 FLV 头但无有效点播时长（`duration === 0`、缺 `duration`、或直接以音视频 tag 开头）返回 `live`；
+ * - 字节尚不足以判定时返回 `need_more`（`isFinal` 为 true 时不返回 `need_more`）。
+ */
+export function parseFlvHeaderDuration(
+  bytes: Uint8Array,
+  isFinal: boolean = false,
+): FlvHeaderParseResult {
+  const sig = [0x46, 0x4c, 0x56]; // "FLV"
+  const checkLen = Math.min(bytes.length, 3);
+  for (let i = 0; i < checkLen; i++) {
+    if (bytes[i] !== sig[i]) return { kind: "not_flv" };
+  }
+  if (bytes.length < 9) {
+    return isFinal ? { kind: "not_flv" } : { kind: "need_more" };
+  }
+  if (bytes[3] !== 0x01) return { kind: "not_flv" };
+
+  const dataOffset = readUint32BE(bytes, 5);
+  if (dataOffset < 9 || dataOffset > FLV_HEADER_MAX_BYTES) {
+    return { kind: "not_flv" };
+  }
+
+  let pos = dataOffset + 4; // 跳过 PreviousTagSize0
+  for (let tagIndex = 0; tagIndex < 4; tagIndex++) {
+    if (bytes.length < pos + 11) {
+      return isFinal ? { kind: "live" } : { kind: "need_more" };
+    }
+    const tagType = bytes[pos] & 0x1f;
+    const dataSize = readUint24BE(bytes, pos + 1);
+    if (tagType === 8 || tagType === 9) {
+      // 首个有效 tag 直接是音频/视频：常见 HTTP-FLV 直播流无 onMetaData
+      return { kind: "live" };
+    }
+    if (tagType !== 18) {
+      return tagIndex === 0 ? { kind: "not_flv" } : { kind: "live" };
+    }
+
+    const payloadStart = pos + 11;
+    const payloadEnd = payloadStart + dataSize;
+    const tagComplete = isFinal || bytes.length >= payloadEnd;
+    const payload = bytes.subarray(
+      payloadStart,
+      Math.min(bytes.length, payloadEnd),
+    );
+    const meta = parseAmf0OnMetaDataDuration(payload, tagComplete);
+    if (meta !== "not_metadata") return meta;
+
+    if (bytes.length < payloadEnd + 4) {
+      return isFinal ? { kind: "live" } : { kind: "need_more" };
+    }
+    pos = payloadEnd + 4;
+  }
+
+  return { kind: "live" };
+}
+
+/**
+ * 从直连 2xx FLV 响应流中增量读取开头 ≤16 KiB 解析时长，拿到结论或达上限后立即取消流（不下载整文件、不挂死直播流）。
+ */
+async function readFlvHeaderDuration(
+  res: Response,
+  signal: AbortSignal,
+): Promise<
+  | { timedOut: true }
+  | { timedOut?: undefined; duration?: number; isLive?: boolean }
+> {
+  if (typeof res.body?.getReader !== "function") {
+    res.body?.cancel?.().catch(() => {});
+    return {};
+  }
+
+  const reader = res.body.getReader();
+  let resolveAbort!: () => void;
+  const abortedPromise = new Promise<{ value: undefined; done: true }>((resolve) => {
+    resolveAbort = () => resolve({ value: undefined, done: true });
+  });
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+    resolveAbort();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  const concat = (): Uint8Array => {
+    if (chunks.length === 1) return chunks[0];
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.byteLength;
+    }
+    return out;
+  };
+
+  try {
+    while (total < FLV_HEADER_MAX_BYTES) {
+      if (signal.aborted) return { timedOut: true };
+      const { value, done } = await Promise.race([
+        reader.read(),
+        abortedPromise,
+      ]);
+      if (signal.aborted) return { timedOut: true };
+      if (value && value.byteLength > 0) {
+        const remain = FLV_HEADER_MAX_BYTES - total;
+        const slice =
+          value.byteLength > remain ? value.subarray(0, remain) : value;
+        chunks.push(slice);
+        total += slice.byteLength;
+      }
+      const isFinal = done || total >= FLV_HEADER_MAX_BYTES;
+      const parsed = parseFlvHeaderDuration(concat(), isFinal);
+      if (parsed.kind === "vod") {
+        return { duration: parsed.duration, isLive: false };
+      }
+      if (parsed.kind === "live") {
+        return { duration: LIVE_STREAM_DEFAULT_DURATION, isLive: true };
+      }
+      if (parsed.kind === "not_flv" || isFinal) {
+        return {};
+      }
+    }
+    return {};
+  } catch (err) {
+    if (signal.aborted || isAbortLikeError(err)) {
+      return { timedOut: true };
+    }
+    // 已拿到 2xx 响应头（说明跨域是开的），仅读头失败时降级为未知时长
+    return {};
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    reader.cancel().catch(() => {});
+  }
 }
 
 export interface MediaProbeOptions {
@@ -354,9 +680,10 @@ export class ParseMediaMetaData {
   }
 
   /**
-   * FLV 轻读（Entry 9）：宿站 flv.js 要求源站开跨域，这里只做两次请求。
+   * FLV 轻读（Entry 9 + FLV 头时长补齐）：宿站 flv.js 要求源站开跨域，且宿站收到 `d: 0` 会立即停播，这里仍只做最多两次请求。
    * 1. 直连原地址一次：不带 `Range`（和 flv.js 的首个请求一样是不带自定义头的 GET；带上部分浏览器会先发预检，
-   *    只对 GET 开了跨域的源会被误判成没开跨域），拿到响应头就取消响应体（直播 FLV 不一直读），拿到什么状态都原样带回。
+   *    只对 GET 开了跨域的源会被误判成没开跨域）。2xx 时顺手读开头 ≤16 KiB 解析 AMF0 `onMetaData` 时长（点播取整、
+   *    无有效时长的合法 FLV 按直播 21600s），拿到结论立即取消响应体（直播 FLV 不一直读）；非 2xx 直接取消并原样带回状态码。
    * 2. 只在直连 reject 时经代理查一次（`maxBytes=1` + `Range: bytes=0-0`）：代理 2xx 记没开跨域，
    *    其他状态带回状态码，reject 返回空结果。
    * 中止或超时一律返回 `timedOut`。
@@ -378,15 +705,29 @@ export class ParseMediaMetaData {
     options.signal?.addEventListener("abort", onExternalAbort, { once: true });
 
     try {
+      let directRes: Response | undefined;
       try {
-        const directRes = await fetch(url, { signal });
-        directRes.body?.cancel?.().catch(() => {});
-        return { httpStatus: directRes.status };
+        directRes = await fetch(url, { signal });
       } catch (err) {
         if (signal.aborted || isAbortLikeError(err)) {
           return { timedOut: true };
         }
         // 直连被拦、拿不到任何响应：经代理确认源站读不读得到
+      }
+
+      if (directRes) {
+        if (!directRes.ok) {
+          directRes.body?.cancel?.().catch(() => {});
+          return { httpStatus: directRes.status };
+        }
+        const header = await readFlvHeaderDuration(directRes, signal);
+        if (header.timedOut) return { timedOut: true };
+        return {
+          httpStatus: directRes.status,
+          ...(header.duration !== undefined
+            ? { duration: header.duration, isLive: header.isLive }
+            : {}),
+        };
       }
 
       try {

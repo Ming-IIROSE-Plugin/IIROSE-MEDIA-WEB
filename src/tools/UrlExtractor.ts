@@ -35,11 +35,13 @@ export type DirectMediaFormat =
 /**
  * 房间里播不了、要在发送前拦下的原因（Entry 9）：
  * - `cors`：HLS / FLV 直连被浏览器拦下、代理读得到，即源站没开跨域，宿站 hls.js / flv.js 读不到；
- * - `gone`：带扩展名的直链读到 404 / 410，已失效。
+ * - `gone`：带扩展名的直链读到 404 / 410，已失效；
+ * - `unsupported`：宿站/浏览器明确不支持的媒体格式（如 MPD / WMA / WMV / AVI 等）。
  */
 export type DirectMediaBlock =
   | { reason: "cors" }
-  | { reason: "gone"; status: 404 | 410 };
+  | { reason: "gone"; status: 404 | 410 }
+  | { reason: "unsupported"; format?: string };
 
 export interface DirectMediaProbeResult {
   isMedia: boolean;
@@ -73,22 +75,25 @@ const SHORT_LINK_HOSTS = new Set([
 
 const HEAD_FALLBACK_STATUSES = new Set([403, 404, 405, 501]);
 
-const UNSUPPORTED_MIME_FRAGMENTS = [
-  "dash+xml",
-  "mpeg.dash",
-  "wma",
-  "amr",
-  "monkeys-audio",
-  "x-ape",
-  "audio/ape",
-  "x-dsf",
-  "audio/dsf",
-  "x-dff",
-  "audio/dff",
-  "audio/dsd",
-  "audio/midi",
-  "audio/x-midi",
-  "x-ms-wmv",
+const UNSUPPORTED_MIME_RULES: ReadonlyArray<readonly [string, string]> = [
+  ["dash+xml", "DASH"],
+  ["mpeg.dash", "DASH"],
+  ["wma", "WMA"],
+  ["x-ms-wmv", "WMV"],
+  ["x-msvideo", "AVI"],
+  ["video/avi", "AVI"],
+  ["vnd.rn-realmedia", "RMVB"],
+  ["amr", "AMR"],
+  ["monkeys-audio", "APE"],
+  ["x-ape", "APE"],
+  ["audio/ape", "APE"],
+  ["x-dsf", "DSF"],
+  ["audio/dsf", "DSF"],
+  ["x-dff", "DFF"],
+  ["audio/dff", "DFF"],
+  ["audio/dsd", "DSD"],
+  ["audio/midi", "MIDI"],
+  ["audio/x-midi", "MIDI"],
 ];
 
 function stripQueryAndHash(url: string): string {
@@ -129,8 +134,8 @@ function extractContentLength(response: Response): number | undefined {
   return parsePositiveInt(response.headers.get("content-length"));
 }
 
-function isUnsupportedMime(mime: string): boolean {
-  return UNSUPPORTED_MIME_FRAGMENTS.some((frag) => mime.includes(frag));
+function matchUnsupportedMime(mime: string): string | undefined {
+  return UNSUPPORTED_MIME_RULES.find(([frag]) => mime.includes(frag))?.[1];
 }
 
 function inferAudioFormat(mime: string): DirectMediaFormat {
@@ -287,12 +292,13 @@ function extractNaturalTitleHint(raw: string): string | undefined {
 
 export class UrlExtractor {
   /**
-   * 常见音视频扩展名正则（补齐 .m4v / .opus / .oga，保持排除 .mpd / .wma / .ape / .amr / .dsf / .dff）
+   * 常见音视频扩展名正则（支持 .m4v / .opus / .oga；明确不支持的媒体扩展名直接拦下提示，不列 .ts 以免误拦代码链接）
    */
   private static audioExtRegex =
     /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|weba)$/i;
   private static videoExtRegex = /\.(mp4|m3u8|webm|flv|mov|m4v|mkv)$/i;
-  private static unsupportedExtRegex = /\.(mpd|wma|ape|amr|dsf|dff)$/i;
+  private static unsupportedExtRegex =
+    /\.(mpd|wma|ape|amr|dsf|dff|wmv|avi|rmvb|rm|mid|midi)$/i;
   private static m3u8ExtRegex = /\.m3u8$/i;
 
   /**
@@ -393,10 +399,15 @@ export class UrlExtractor {
   }
 
   /**
-   * 判断是否是明确不支持的媒体扩展名（.mpd / .wma / .ape / .amr / .dsf / .dff）
+   * 判断是否是明确不支持的媒体扩展名（.mpd / .wma / .ape / .amr / .dsf / .dff / .wmv / .avi / .rmvb / .rm / .mid / .midi）
    */
   public static isUnsupportedExtension(url: string): boolean {
     return this.unsupportedExtRegex.test(stripQueryAndHash(url));
+  }
+
+  private static matchUnsupportedExtension(url: string): string | undefined {
+    const match = stripQueryAndHash(url).match(this.unsupportedExtRegex);
+    return match ? match[1].toUpperCase() : undefined;
   }
 
   /**
@@ -459,10 +470,8 @@ export class UrlExtractor {
   }
 
   /**
-   * FLV 发送前检查（Entry 9）：宿站 flv.js 要求源站开跨域。判定顺序：超时 → 失效 → 没开跨域；
-   * 返回 undefined 表示可以发出。检查通过就按 `duration: 0`、`isLive: false` 发出，不再跑 `<video>`
-   * 探测：浏览器的 `<video>` 不支持 FLV，探测只会失败、结果不变，却要多一次请求、多等一轮首字节，
-   * 网慢时两轮加起来会超出 8 秒预算。
+   * FLV 发送前检查（Entry 9 + FLV 头时长补齐）：宿站 flv.js 要求源站开跨域，且宿站对 `d: 0` 会立即停播。
+   * 判定顺序：超时 → 失效 → 没开跨域；检查通过时带回直连响应开头解出的时长/直播态（不再额外跑 `<video>` 探测）。
    */
   private static async checkFlvPlayable(
     url: string,
@@ -472,29 +481,37 @@ export class UrlExtractor {
       signal: AbortSignal;
       corsProxy: string;
     },
-  ): Promise<DirectMediaProbeResult | undefined> {
+  ): Promise<
+    | { stop: DirectMediaProbeResult }
+    | { stop?: undefined; duration: number; isLive: boolean }
+  > {
     const reach = await ParseMediaMetaData.probeFlvReachability(url, {
       timeoutMs: options.timeoutMs,
       signal: options.signal,
       corsProxy: options.corsProxy,
     });
     if (reach.timedOut || options.signal.aborted) {
-      return { isMedia: false, timedOut: true };
+      return { stop: { isMedia: false, timedOut: true } };
     }
     if (isGoneStatus(reach.httpStatus)) {
       // 只有带扩展名的判失效；无扩展名的照旧交还宿站、不提示
-      return options.hasExplicitExt
-        ? {
-            isMedia: false,
-            httpStatus: reach.httpStatus,
-            blocked: { reason: "gone", status: reach.httpStatus },
-          }
-        : { isMedia: false, httpStatus: reach.httpStatus };
+      return {
+        stop: options.hasExplicitExt
+          ? {
+              isMedia: false,
+              httpStatus: reach.httpStatus,
+              blocked: { reason: "gone", status: reach.httpStatus },
+            }
+          : { isMedia: false, httpStatus: reach.httpStatus },
+      };
     }
     if (reach.corsBlocked) {
-      return { isMedia: false, blocked: { reason: "cors" } };
+      return { stop: { isMedia: false, blocked: { reason: "cors" } } };
     }
-    return undefined;
+    return {
+      duration: reach.duration ?? 0,
+      isLive: reach.isLive ?? false,
+    };
   }
 
   /**
@@ -504,9 +521,13 @@ export class UrlExtractor {
     url: string,
     timeoutMs: number = 8000,
   ): Promise<DirectMediaProbeResult> {
-    // 0. 明确不支持的格式直接拒判，避免落入无后缀探测误放行
-    if (this.isUnsupportedExtension(url)) {
-      return { isMedia: false };
+    // 0. 明确不支持的媒体格式零请求拦下并提示，不再交还宿站公屏
+    const unsupportedExt = this.matchUnsupportedExtension(url);
+    if (unsupportedExt) {
+      return {
+        isMedia: false,
+        blocked: { reason: "unsupported", format: unsupportedExt },
+      };
     }
 
     const deadline = Date.now() + timeoutMs;
@@ -585,18 +606,18 @@ export class UrlExtractor {
         }
 
         if (format === "flv") {
-          const stop = await this.checkFlvPlayable(url, {
+          const flv = await this.checkFlvPlayable(url, {
             hasExplicitExt: true,
             timeoutMs: remainingMs(),
             signal: controller.signal,
             corsProxy: this.getCorsUrl(),
           });
-          if (stop) return stop;
+          if (flv.stop) return flv.stop;
           return {
             isMedia: true,
             type: "video",
-            duration: 0,
-            isLive: false,
+            duration: flv.duration,
+            isLive: flv.isLive,
             playbackUrl,
             format,
           };
@@ -650,8 +671,16 @@ export class UrlExtractor {
         response.headers.get("content-disposition") || undefined;
       const contentLength = extractContentLength(response);
 
-      if (!contentType || isUnsupportedMime(contentType)) {
-        return { isMedia: false, contentType: contentType || undefined };
+      if (!contentType) {
+        return { isMedia: false, contentType: undefined };
+      }
+      const unsupportedMimeFormat = matchUnsupportedMime(contentType);
+      if (unsupportedMimeFormat) {
+        return {
+          isMedia: false,
+          contentType,
+          blocked: { reason: "unsupported", format: unsupportedMimeFormat },
+        };
       }
 
       if (controller.signal.aborted || remainingMs() <= 0) {
@@ -701,18 +730,18 @@ export class UrlExtractor {
           format: "flv",
           hasExplicitExt: false,
         });
-        const stop = await this.checkFlvPlayable(url, {
+        const flv = await this.checkFlvPlayable(url, {
           hasExplicitExt: false,
           timeoutMs: remainingMs(),
           signal: controller.signal,
           corsProxy: cors,
         });
-        if (stop) return stop;
+        if (flv.stop) return flv.stop;
         return {
           isMedia: true,
           type: "video",
-          duration: 0,
-          isLive: false,
+          duration: flv.duration,
+          isLive: flv.isLive,
           playbackUrl,
           format: "flv",
           contentType,

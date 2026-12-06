@@ -328,7 +328,7 @@ describe("UrlExtractor", () => {
   });
 
   describe("格式矩阵与 #ext=.xxx 尾缀", () => {
-    it("支持 .m4v / .opus / .oga 及大写 .M3U8，且明确拒判 .mpd/.wma/.ape/.amr/.dsf/.dff", async () => {
+    it("支持 .m4v / .opus / .oga 及大写 .M3U8，且明确不支持格式零请求标出 blocked（不误拦 .ts）", async () => {
       expect(UrlExtractor.isVideoExtension("https://a.com/v.m4v?t=1")).toBe(
         true,
       );
@@ -340,16 +340,35 @@ describe("UrlExtractor", () => {
       );
       expect(UrlExtractor.isAudioExtension("https://a.com/a.opus")).toBe(true);
       expect(UrlExtractor.isAudioExtension("https://a.com/a.OGA")).toBe(true);
+      expect(
+        UrlExtractor.isUnsupportedExtension("https://github.com/u/r/blob/main/index.ts"),
+      ).toBe(false);
 
       const fetchMock = vi.fn();
       vi.stubGlobal("fetch", fetchMock);
-      for (const ext of ["mpd", "wma", "ape", "amr", "dsf", "dff"]) {
+      for (const ext of [
+        "mpd",
+        "wma",
+        "ape",
+        "amr",
+        "dsf",
+        "dff",
+        "wmv",
+        "avi",
+        "rmvb",
+        "rm",
+        "mid",
+        "midi",
+      ]) {
         const url = `https://cdn.example.com/sample.${ext}`;
         expect(UrlExtractor.isAudioExtension(url)).toBe(false);
         expect(UrlExtractor.isVideoExtension(url)).toBe(false);
         expect(UrlExtractor.isUnsupportedExtension(url)).toBe(true);
         const probe = await UrlExtractor.probeDirectMedia(url);
-        expect(probe.isMedia).toBe(false);
+        expect(probe).toEqual({
+          isMedia: false,
+          blocked: { reason: "unsupported", format: ext.toUpperCase() },
+        });
       }
       // 明确不支持的格式绝不落入 HEAD/GET 探测
       expect(fetchMock).not.toHaveBeenCalled();
@@ -623,7 +642,7 @@ describe("UrlExtractor", () => {
       expect(audioSpy).toHaveBeenCalledTimes(3);
     });
 
-    it("无后缀非媒体（text/html）、404 或不支持的 MIME（DASH/WMA）返回 isMedia=false", async () => {
+    it("无后缀非媒体（text/html）与 404 不拦（交还宿站）；不支持的媒体 MIME（DASH/WMA/AVI）标出 blocked", async () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce(
@@ -635,26 +654,36 @@ describe("UrlExtractor", () => {
         .mockResolvedValueOnce(
           mockResponse(200, { "content-type": "audio/x-ms-wma" }),
         )
+        .mockResolvedValueOnce(
+          mockResponse(200, { "content-type": "video/x-msvideo" }),
+        )
         .mockResolvedValueOnce(mockResponse(404))
         .mockResolvedValueOnce(mockResponse(404));
       vi.stubGlobal("fetch", fetchMock);
 
-      expect(
-        (await UrlExtractor.probeDirectMedia("https://example.com/page"))
-          .isMedia,
-      ).toBe(false);
-      expect(
-        (await UrlExtractor.probeDirectMedia("https://example.com/dash"))
-          .isMedia,
-      ).toBe(false);
-      expect(
-        (await UrlExtractor.probeDirectMedia("https://example.com/wma"))
-          .isMedia,
-      ).toBe(false);
-      expect(
-        (await UrlExtractor.probeDirectMedia("https://example.com/missing"))
-          .isMedia,
-      ).toBe(false);
+      const html = await UrlExtractor.probeDirectMedia("https://example.com/page");
+      expect(html.isMedia).toBe(false);
+      expect(html.blocked).toBeUndefined();
+
+      expect(await UrlExtractor.probeDirectMedia("https://example.com/dash")).toEqual({
+        isMedia: false,
+        contentType: "application/dash+xml",
+        blocked: { reason: "unsupported", format: "DASH" },
+      });
+      expect(await UrlExtractor.probeDirectMedia("https://example.com/wma")).toEqual({
+        isMedia: false,
+        contentType: "audio/x-ms-wma",
+        blocked: { reason: "unsupported", format: "WMA" },
+      });
+      expect(await UrlExtractor.probeDirectMedia("https://example.com/avi")).toEqual({
+        isMedia: false,
+        contentType: "video/x-msvideo",
+        blocked: { reason: "unsupported", format: "AVI" },
+      });
+
+      const missing = await UrlExtractor.probeDirectMedia("https://example.com/missing");
+      expect(missing.isMedia).toBe(false);
+      expect(missing.blocked).toBeUndefined();
     });
   });
 });
@@ -935,6 +964,44 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
           `proxy ${status}`,
         ).toEqual({ isMedia: false, httpStatus: status });
       }
+    });
+
+    it("FLV 透传直连响应头解出的点播时长与直播态（显式 .flv 与无扩展名均生效）", async () => {
+      const reachSpy = vi.spyOn(ParseMediaMetaData, "probeFlvReachability");
+      reachSpy.mockResolvedValueOnce({
+        httpStatus: 200,
+        duration: 33,
+        isLive: false,
+      });
+      expect(await UrlExtractor.probeDirectMedia(explicitUrl)).toEqual({
+        isMedia: true,
+        type: "video",
+        duration: 33,
+        isLive: false,
+        playbackUrl: explicitUrl,
+        format: "flv",
+      });
+
+      const noExt = "https://live.example.com/live-flv";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(
+          mockResponse(200, { "content-type": "video/x-flv" }),
+        ),
+      );
+      reachSpy.mockResolvedValueOnce({
+        httpStatus: 200,
+        duration: 21600,
+        isLive: true,
+      });
+      expect(await UrlExtractor.probeDirectMedia(noExt)).toMatchObject({
+        isMedia: true,
+        type: "video",
+        duration: 21600,
+        isLive: true,
+        playbackUrl: `${noExt}#ext=.flv`,
+        format: "flv",
+      });
     });
 
     it("其他显式视频格式照旧跑 probeVideoDuration", async () => {

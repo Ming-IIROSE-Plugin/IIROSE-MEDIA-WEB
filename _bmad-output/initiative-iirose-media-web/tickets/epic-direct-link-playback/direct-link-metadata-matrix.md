@@ -29,7 +29,7 @@
 | `.mp4` | 点播视频（H.264/AAC） | 核心支持 | 确认支持（原生 `<video>`） |
 | `.m3u8` | HLS 点播与直播流（大小写不敏感） | 核心支持（需区分点播 / 直播） | 确认支持（宿站内置 `hls.js`，**要求源站 CORS**；源站无 CORS 时不发出点播并提示，见 §4.2） |
 | `.webm` | VP8/VP9/AV1 网页视频 | 核心支持 | 确认支持（原生 `<video>`） |
-| `.flv` | HTTP-FLV 直播 / 国内流 | 有条件支持（常见直播） | **有条件支持**（宿站内置 `flv.js`，实测 CORS 源正常出画、无 CORS 源 `readyState=0` 失败；无 CORS 源不发出点播并提示，见 §4.2） |
+| `.flv` | HTTP-FLV 直播 / 点播流 | 有条件支持（常见直播） | **有条件支持**（宿站内置 `flv.js`，实测 CORS 源且 `d > 0` 时正常出画、无 CORS 源 `readyState=0` 失败；宿站对 `d: 0` 会立即停播，因此直连 2xx 响应顺手读开头 ≤16 KiB 解析 AMF0 `onMetaData` 点播时长，无有效时长按直播 6 小时 `21600s`；无 CORS 源不发出点播并提示，见 §4.2） |
 | `.mov` | QuickTime（H.264） | 有条件支持（HEVC 依赖端侧解码） | **确认支持（H.264）**（原生 `<video>` 正常出画；HEVC/ProRes 依赖端侧解码） |
 | `.m4v` | MP4 衍生视频封装 | 新增支持（补齐现正则遗漏） | **确认支持**（原生 `<video>` 正常出画） |
 | `.mpd` | MPEG-DASH 流 | 不支持（宿站无 `dash.js`） | **已排除（不支持）**（实测走原生 `<video>` 立即 `MediaError code=4`） |
@@ -49,9 +49,9 @@
 | `.weba` | WebM 音频 | 支持 | **确认支持**（命中宿站 `mediaTypeAudio`，原生 `<audio>` 对有效 WebM/Opus 音频正常推进） |
 | 无扩展名音频 / 持续电台流 | 签名直链、Icecast/Shoutcast | 经 `HEAD` → `Range` `GET` 探测 MIME；持续流按直播规则处理 | **确认支持（须用宿站原生 `#ext=.mp3` 等音频尾缀）**（实测原 URL 在视频房会误入 `<video>` 弹黑框；追加 `#ext=.mp3` 命中 `mediaTypeExtAudio` 稳定走 `<audio>`） |
 
-### 2.3 明确不支持（排除）
+### 2.3 明确不支持（排除并直接提示）
 
-- `.mpd`（MPEG-DASH，Entry 1 实测宿站未内置 `dash.js`，原生 `<video>` 立即报 `MediaError code=4`）、`.wma`、`.ape`、`.amr`、`.dsf`、`.dff` 等宿站/浏览器无法播放的格式，不识别为可播直链（避免发出不可播放的点播报文）。
+- `.mpd`（MPEG-DASH，Entry 1 实测宿站未内置 `dash.js`，原生 `<video>` 立即报 `MediaError code=4`）、`.wma`、`.ape`、`.amr`、`.dsf`、`.dff`、`.wmv`、`.avi`、`.rmvb`、`.rm`、`.mid` / `.midi` 及对应 MIME（`application/dash+xml`、`audio/x-ms-wma`、`video/x-ms-wmv`、`video/x-msvideo`、`application/vnd.rn-realmedia` 等）明确无法在宿站播放：不发点播也不交还宿站公屏，直接给点播者提示「房间暂不支持播放该格式（XXX）」（不列 `.ts` 以免误拦 TypeScript 代码链接；普通网页链接照旧交还宿站）。
 
 ---
 
