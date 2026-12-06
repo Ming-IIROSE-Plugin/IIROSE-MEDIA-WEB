@@ -168,6 +168,11 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 - 2026-12-06 维护者决定（方案 A + 不支持格式直接拦截提示）：
   1. FLV 在现有直连 2xx GET 响应里顺手流式读取开头 ≤16 KiB 解析 AMF0 `onMetaData` 的 `duration`（不增网络请求、读到即取消流）：点播取整（保底 1s），无有效时长的合法 FLV（如 HTTP-FLV 直播流）按直播 `21600s`（`isLive: true`）；非 2xx（如 401/403/5xx）与代理 403/reject 照旧按 `d: 0` 发出。
   2. 宿站明确播不了的媒体格式（`.mpd` / `.wma` / `.ape` / `.amr` / `.dsf` / `.dff` / `.wmv` / `.avi` / `.rmvb` / `.rm` / `.mid` / `.midi` 及对应不支持 MIME）改为 `blocked: { reason: "unsupported", format }`，不再交还宿站公屏，直接给点播者提示「房间暂不支持播放该格式（XXX）」（不列 `.ts`，普通网页链接照旧交还宿站）。
+- 2026-12-06 第 2 次真站复测（提交 `bb4113a7`，CI `47677790644` 全绿上线，全量单测 `102` 文件 / `1,929` 用例、构建全绿，Forestia 房）：**6/6 全过**。
+  - `bbb.flv`（AC1 ⑨ 开了跨域的 FLV）：仅发 1 次直连 GET 解出 `d: 33`（卡片「33秒」），通过 `flv.js` 真实起播（`852×480`、`0.04s → 0.66s`、`20` 帧）。
+  - 两条无跨域 FLV（显式 `.flv` 与无扩展名）：照旧拦下，提示「源站未开放跨域，房间里播不了」，0 卡片、0 `&1`、0 公屏原文。
+  - `.mpd` / `.wma` / `.avi`：零网络请求直接拦下，提示「房间暂不支持播放该格式（MPD / WMA / AVI）」，0 卡片、0 `&1`、0 公屏原文。
+  - 队列已 `cut all` 清空并退回大厅。
 
 ## Plan Change Log
 
