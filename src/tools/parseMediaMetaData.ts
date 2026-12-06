@@ -22,17 +22,17 @@ export interface MediaDurationProbeResult {
   httpStatus?: number;
   /** 非超时但未能读出有效元信息 */
   failed?: boolean;
-  /** M3U8 播放列表原始文本（经 Master 跳转时合并各层 Master 与最终 Media 文本，供下游 13.3 提取 #EXT-X-MEDIA / #EXTINF 元数据，避免二次请求） */
+  /** M3U8 播放列表原始文本（经 Master 跳转时合并各层 Master 与最终 Media 文本，供下游提取 #EXT-X-MEDIA / #EXTINF 元数据，避免二次请求） */
   m3u8Text?: string;
   /**
    * 任一层播放列表直连被浏览器拦下（reject，不是中止或超时）、而代理回了 2xx（1 MB 截断也算）：
-   * 源站没开跨域，宿站 hls.js 读不到（Entry 9）。列表照旧走完，只在结果里带上这个标记。
+   * 源站没开跨域，宿站 hls.js 读不到。列表照旧走完，只在结果里带上这个标记。
    */
   corsBlocked?: true;
 }
 
 /**
- * FLV 轻读结果（Entry 9 + FLV 头时长补齐）：
+ * FLV 轻读结果：
  * - `timedOut`：超时或被中止；
  * - `httpStatus`：直连拿到的状态码（拿到什么都原样带回），或直连被拦后代理回的非 2xx 状态码；
  * - `corsBlocked`：直连被拦、代理回了 2xx，即源站没开跨域；
@@ -389,10 +389,63 @@ export function buildCorsProxyUrl(
   return corsProxy.includes("?") ? `${base}&maxBytes=${maxBytes}` : base;
 }
 
-function isAbortLikeError(error: unknown): boolean {
+export function parseHttpUrl(
+  raw: string | null | undefined,
+): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // 非法地址按缺失处理
+  }
+  return undefined;
+}
+
+export function parsePositiveInt(
+  raw: string | null | undefined,
+): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+export function isAbortLikeError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const name = (error as { name?: string }).name;
   return name === "AbortError" || name === "TimeoutError";
+}
+
+export function createTimeoutSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  if (externalSignal?.aborted) {
+    controller.abort();
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
+  };
+  const onExternalAbort = () => {
+    cleanup();
+    controller.abort();
+  };
+  const timer = setTimeout(() => {
+    cleanup();
+    controller.abort();
+  }, timeoutMs);
+  externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+  return { signal: controller.signal, cleanup };
 }
 
 function extractMasterStreamUri(text: string): string | null {
@@ -453,10 +506,7 @@ export class ParseMediaMetaData {
     }
 
     const corsProxy = options.corsProxy ?? getEffectiveCorsProxy();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const onExternalAbort = () => controller.abort();
-    options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+    const { signal, cleanup } = createTimeoutSignal(timeoutMs, options.signal);
     const flags: M3U8WalkFlags = { corsBlocked: false };
 
     try {
@@ -464,15 +514,14 @@ export class ParseMediaMetaData {
         url,
         0,
         new Set<string>(),
-        controller.signal,
+        signal,
         corsProxy,
         flags,
       );
       // 列表走完才并进标记、不提前返回：getM3U8Duration 照旧靠代理拿到时长，判不判没开跨域由调用方定
       return flags.corsBlocked ? { ...result, corsBlocked: true } : result;
     } finally {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onExternalAbort);
+      cleanup();
     }
   }
 
@@ -548,16 +597,7 @@ export class ParseMediaMetaData {
       return { ok: false, ...blocked };
     }
     // 代理跟随了跳转时，相对路径按它回的最终地址（X-Final-Url）解析；没有这个头或不是 http(s) 就按原地址
-    const finalUrl = proxyRes.headers?.get?.("x-final-url");
-    let baseUrl = url;
-    try {
-      const parsed = finalUrl ? new URL(finalUrl) : undefined;
-      if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
-        baseUrl = parsed.href;
-      }
-    } catch {
-      // 不是合法地址：当作没有这个头
-    }
+    const baseUrl = parseHttpUrl(proxyRes.headers?.get?.("x-final-url")) ?? url;
     return {
       ok: true,
       text,
@@ -680,7 +720,7 @@ export class ParseMediaMetaData {
   }
 
   /**
-   * FLV 轻读（Entry 9 + FLV 头时长补齐）：宿站 flv.js 要求源站开跨域，且宿站收到 `d: 0` 会立即停播，这里仍只做最多两次请求。
+   * FLV 轻读：宿站 flv.js 要求源站开跨域，且宿站收到 `d: 0` 会立即停播，这里最多做两次请求。
    * 1. 直连原地址一次：不带 `Range`（和 flv.js 的首个请求一样是不带自定义头的 GET；带上部分浏览器会先发预检，
    *    只对 GET 开了跨域的源会被误判成没开跨域）。2xx 时顺手读开头 ≤16 KiB 解析 AMF0 `onMetaData` 时长（点播取整、
    *    无有效时长的合法 FLV 按直播 21600s），拿到结论立即取消响应体（直播 FLV 不一直读）；非 2xx 直接取消并原样带回状态码。
@@ -698,11 +738,7 @@ export class ParseMediaMetaData {
     }
 
     const corsProxy = options.corsProxy ?? getEffectiveCorsProxy();
-    const controller = new AbortController();
-    const signal = controller.signal;
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const onExternalAbort = () => controller.abort();
-    options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+    const { signal, cleanup } = createTimeoutSignal(timeoutMs, options.signal);
 
     try {
       let directRes: Response | undefined;
@@ -747,8 +783,7 @@ export class ParseMediaMetaData {
         return {};
       }
     } finally {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onExternalAbort);
+      cleanup();
     }
   }
 

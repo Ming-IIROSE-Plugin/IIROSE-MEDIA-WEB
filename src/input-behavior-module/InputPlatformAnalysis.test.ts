@@ -42,6 +42,48 @@ const LIVE_COLOR = "17080C";
 /** 报文里不得再出现旧灰底收音机图与旧卡片颜色 */
 const LEGACY_DIRECT_DEFAULTS = /5918-8B|1e88e5/i;
 
+const enc = new TextEncoder();
+const concatBytes = (...parts: Uint8Array[]): Uint8Array => {
+  const out = new Uint8Array(parts.reduce((s, p) => s + p.byteLength, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.byteLength;
+  }
+  return out;
+};
+const ascii = (s: string): Uint8Array =>
+  Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
+const u32be = (n: number): Uint8Array =>
+  new Uint8Array([
+    (n >>> 24) & 0xff,
+    (n >>> 16) & 0xff,
+    (n >>> 8) & 0xff,
+    n & 0xff,
+  ]);
+const u32le = (n: number): Uint8Array =>
+  new Uint8Array([
+    n & 0xff,
+    (n >>> 8) & 0xff,
+    (n >>> 16) & 0xff,
+    (n >>> 24) & 0xff,
+  ]);
+const synchsafe = (n: number): Uint8Array =>
+  new Uint8Array([
+    (n >> 21) & 0x7f,
+    (n >> 14) & 0x7f,
+    (n >> 7) & 0x7f,
+    n & 0x7f,
+  ]);
+const isoBox = (type: string, ...children: Uint8Array[]): Uint8Array => {
+  const body = concatBytes(...children);
+  return concatBytes(u32be(8 + body.byteLength), ascii(type), body);
+};
+const makeIlstText = (atom: string, text: string): Uint8Array =>
+  isoBox(atom, isoBox("data", u32be(1), u32be(0), enc.encode(text)));
+const makeIlstCovr = (img: Uint8Array, typeIndicator = 13): Uint8Array =>
+  isoBox("covr", isoBox("data", u32be(typeIndicator), u32be(0), img));
+
 beforeEach(() => {
   vi.restoreAllMocks();
   // 隔离全局 fetch，确保单测绝不触发真实外网请求（需要具体响应的用例各自覆写）
@@ -89,7 +131,7 @@ describe("聊天框 @ 搜索", () => {
 });
 
 describe("直链点播链路与交接边界", () => {
-  it("普通 .mp4 直链跳过 resolveShortUrl，并将 playbackUrl 写进 url、原 URL 留给 link", async () => {
+  it("普通 .opus 直链跳过 resolveShortUrl，并将 playbackUrl 写进 url、原 URL 留给 link", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const resolveSpy = vi.spyOn(UrlExtractor, "resolveShortUrl");
     const probeSpy = vi
@@ -790,28 +832,6 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
   it("随机名 MP3 / M4A / FLAC / MP4 经 Analysis 完整输出容器标题、歌手、码率与时长兜底，用户标题仍最高优先级；超长带 RLO 的歌手清洗截断，超 9999 的容器码率回退 320", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const enc = new TextEncoder();
-    const concat = (...parts: Uint8Array[]) => {
-      const len = parts.reduce((s, p) => s + p.byteLength, 0);
-      const out = new Uint8Array(len);
-      let off = 0;
-      for (const p of parts) {
-        out.set(p, off);
-        off += p.byteLength;
-      }
-      return out;
-    };
-    const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
-    const u32be = (n: number) =>
-      new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]);
-    const u32le = (n: number) =>
-      new Uint8Array([n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]);
-    const synchsafe = (n: number) =>
-      new Uint8Array([(n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]);
-    const isoBox = (type: string, ...children: Uint8Array[]) => {
-      const body = concat(...children);
-      return concat(u32be(8 + body.byteLength), ascii(type), body);
-    };
     const make206 = (bytes: Uint8Array, totalSize: number) =>
       ({
         ok: true,
@@ -831,25 +851,25 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       }) as unknown as Response;
 
     // 1. 合成带 ID3v2.3（TIT2 + TPE1 + APIC）与 192kbps MPEG 帧的 MP3
-    const tit2 = concat(ascii("TIT2"), u32be(1 + enc.encode("夜曲").byteLength), new Uint8Array([0, 0, 3]), enc.encode("夜曲"));
-    const tpe1 = concat(ascii("TPE1"), u32be(1 + enc.encode("周杰伦").byteLength), new Uint8Array([0, 0, 3]), enc.encode("周杰伦"));
-    const apicPayload = concat(new Uint8Array([0]), ascii("image/jpeg"), new Uint8Array([0, 3, 0, 0xff, 0xd8, 0xff, 0xe0]));
-    const apic = concat(ascii("APIC"), u32be(apicPayload.byteLength), new Uint8Array([0, 0]), apicPayload);
-    const id3Body = concat(tit2, tpe1, apic);
+    const tit2 = concatBytes(ascii("TIT2"), u32be(1 + enc.encode("夜曲").byteLength), new Uint8Array([0, 0, 3]), enc.encode("夜曲"));
+    const tpe1 = concatBytes(ascii("TPE1"), u32be(1 + enc.encode("周杰伦").byteLength), new Uint8Array([0, 0, 3]), enc.encode("周杰伦"));
+    const apicPayload = concatBytes(new Uint8Array([0]), ascii("image/jpeg"), new Uint8Array([0, 3, 0, 0xff, 0xd8, 0xff, 0xe0]));
+    const apic = concatBytes(ascii("APIC"), u32be(apicPayload.byteLength), new Uint8Array([0, 0]), apicPayload);
+    const id3Body = concatBytes(tit2, tpe1, apic);
     const mpegFrame = new Uint8Array(626);
     mpegFrame[0] = 0xff;
     mpegFrame[1] = 0xfb;
     mpegFrame[2] = (11 << 4) | 0; // 192 kbps, 44100 Hz
-    const mp3Bytes = concat(ascii("ID3"), new Uint8Array([3, 0, 0]), synchsafe(id3Body.byteLength), id3Body, mpegFrame, mpegFrame);
+    const mp3Bytes = concatBytes(ascii("ID3"), new Uint8Array([3, 0, 0]), synchsafe(id3Body.byteLength), id3Body, mpegFrame, mpegFrame);
 
     // 2. 合成带 mvhd (185s) + udta→meta→ilst 的 MP4（测试 probeResult.duration===0 时容器时长兜底）
-    const mvhdBody = concat(new Uint8Array(12), u32be(1000), u32be(185_000), new Uint8Array(76));
+    const mvhdBody = concatBytes(new Uint8Array(12), u32be(1000), u32be(185_000), new Uint8Array(76));
     const ilstMp4 = isoBox(
       "ilst",
-      isoBox("\u00a9nam", isoBox("data", u32be(1), u32be(0), enc.encode("千与千寻"))),
-      isoBox("\u00a9ART", isoBox("data", u32be(1), u32be(0), enc.encode("宫崎骏"))),
+      makeIlstText("\u00a9nam", "千与千寻"),
+      makeIlstText("\u00a9ART", "宫崎骏"),
     );
-    const mp4Bytes = concat(
+    const mp4Bytes = concatBytes(
       isoBox("ftyp", ascii("isom"), u32be(0)),
       isoBox("moov", isoBox("mvhd", mvhdBody), isoBox("udta", isoBox("meta", u32be(0), ilstMp4))),
     );
@@ -865,8 +885,8 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     const vendor = enc.encode("libFLAC");
     const c1 = enc.encode("TITLE=晴天");
     const c2 = enc.encode("ARTIST=周杰伦");
-    const vcPayload = concat(u32le(vendor.byteLength), vendor, u32le(2), u32le(c1.byteLength), c1, u32le(c2.byteLength), c2);
-    const flacBytes = concat(
+    const vcPayload = concatBytes(u32le(vendor.byteLength), vendor, u32le(2), u32le(c1.byteLength), c1, u32le(c2.byteLength), c2);
+    const flacBytes = concatBytes(
       ascii("fLaC"),
       new Uint8Array([0, 0, 0, 34]),
       si,
@@ -877,12 +897,12 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     // 4. 合成 M4A
     const ilstM4a = isoBox(
       "ilst",
-      isoBox("\u00a9nam", isoBox("data", u32be(1), u32be(0), enc.encode("稻香"))),
-      isoBox("\u00a9ART", isoBox("data", u32be(1), u32be(0), enc.encode("周杰伦"))),
+      makeIlstText("\u00a9nam", "稻香"),
+      makeIlstText("\u00a9ART", "周杰伦"),
     );
-    const m4aBytes = concat(
+    const m4aBytes = concatBytes(
       isoBox("ftyp", ascii("M4A "), u32be(0)),
-      isoBox("moov", isoBox("mvhd", concat(new Uint8Array(12), u32be(1000), u32be(223_000), new Uint8Array(76))), isoBox("udta", isoBox("meta", u32be(0), ilstM4a))),
+      isoBox("moov", isoBox("mvhd", concatBytes(new Uint8Array(12), u32be(1000), u32be(223_000), new Uint8Array(76))), isoBox("udta", isoBox("meta", u32be(0), ilstM4a))),
     );
 
     const fetchMock = vi
@@ -1008,14 +1028,14 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     const rlo = String.fromCharCode(0x202e);
     const longArtist = `${rlo}${"周杰伦".repeat(50)}`;
     const cutArtist = `${"周杰伦".repeat(33)}…`;
-    const tpe1Long = concat(
+    const tpe1Long = concatBytes(
       ascii("TPE1"),
       u32be(1 + enc.encode(longArtist).byteLength),
       new Uint8Array([0, 0, 3]),
       enc.encode(longArtist),
     );
-    const id3LongBody = concat(tit2, tpe1Long);
-    const mp3LongArtist = concat(
+    const id3LongBody = concatBytes(tit2, tpe1Long);
+    const mp3LongArtist = concatBytes(
       ascii("ID3"),
       new Uint8Array([3, 0, 0]),
       synchsafe(id3LongBody.byteLength),
@@ -1055,13 +1075,13 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       u32be(1),
       isoBox("mp4a", new Uint8Array(28), esdsHuge),
     );
-    const m4aHugeBitrate = concat(
+    const m4aHugeBitrate = concatBytes(
       isoBox("ftyp", ascii("M4A "), u32be(0)),
       isoBox(
         "moov",
         isoBox(
           "mvhd",
-          concat(
+          concatBytes(
             new Uint8Array(12),
             u32be(1000),
             u32be(223_000),
@@ -2245,35 +2265,6 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
   const makeWebp = (len = 2048) =>
     WEBP_PREFIX + "W".repeat(Math.max(0, len - WEBP_PREFIX.length));
   const FAKE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
-  const enc = new TextEncoder();
-  const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff);
-  const u32be = (n: number) =>
-    new Uint8Array([(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]);
-  const u32le = (n: number) =>
-    new Uint8Array([n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]);
-  const synchsafe = (n: number) =>
-    new Uint8Array([(n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]);
-  const concatBytes = (...parts: Uint8Array[]) => {
-    const out = new Uint8Array(parts.reduce((s, p) => s + p.byteLength, 0));
-    let off = 0;
-    for (const p of parts) {
-      out.set(p, off);
-      off += p.byteLength;
-    }
-    return out;
-  };
-  const isoBox = (type: string, ...children: Uint8Array[]) => {
-    const body = concatBytes(...children);
-    return concatBytes(u32be(8 + body.byteLength), ascii(type), body);
-  };
-  const makeIlstText = (atom: string, text: string) => {
-    const data = isoBox("data", u32be(1), u32be(0), enc.encode(text));
-    return isoBox(atom, data);
-  };
-  const makeIlstCovr = (img: Uint8Array, typeIndicator = 13) => {
-    const data = isoBox("data", u32be(typeIndicator), u32be(0), img);
-    return isoBox("covr", data);
-  };
   const makeMp3WithCover = (title: string, artist: string, img: Uint8Array) => {
     const makeFrame = (id: string, payload: Uint8Array) =>
       concatBytes(ascii(id), u32be(payload.byteLength), new Uint8Array([0, 0]), payload);
@@ -2399,6 +2390,7 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       currentTimeHistory: number[];
       cleaned: boolean;
     }>;
+    hlsLoadedSources: string[];
     revokeUrlSpy: Mock;
     createUrlSpy: Mock;
   }
@@ -2609,6 +2601,7 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       return origCreateElement(tag, elOpts);
     }) as typeof document.createElement);
 
+    const hlsLoadedSources: string[] = [];
     if (opts.hlsBehavior) {
       const hlsBehavior = opts.hlsBehavior;
       class FakeHls {
@@ -2623,7 +2616,8 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         attachMedia = vi.fn((v: any) => {
           this.video = v;
         });
-        loadSource = vi.fn(() => {
+        loadSource = vi.fn((src: string) => {
+          hlsLoadedSources.push(src);
           if (hlsBehavior === "hang") return;
           if (hlsBehavior === "fatal") {
             queueMicrotask(() => this.onErr?.("hlsError", { fatal: true }));
@@ -2653,6 +2647,7 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         currentMode = m;
       },
       createdVideos,
+      hlsLoadedSources,
       revokeUrlSpy,
       createUrlSpy,
     };
@@ -3172,5 +3167,163 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
     );
     expect(modSpy).toHaveBeenCalledOnce();
     expect(modSpy.mock.calls[0][0].coverImg).toBe("https://p1.music.126.net/cover.jpg");
+  });
+
+  it("probeDuration=0 时复用容器 mvhd 时长计算视频抽帧 seek，无扩展名音频/视频/HLS 直链均可出卡片预览图", async () => {
+    // 1. probeDuration=0（<video> 探测未得有效时长），容器 mvhd 给出 15s -> 抽帧 seek 到 1.5s 且卡片带 WebP
+    {
+      const env = setupPreviewEnv({ probeDuration: 0 });
+      const mvhd15 = concatBytes(
+        new Uint8Array(12),
+        u32be(1000),
+        u32be(15_000),
+        new Uint8Array(76),
+      );
+      const mp4WithMvhd = concatBytes(
+        isoBox("ftyp", ascii("isom"), u32be(0)),
+        isoBox(
+          "moov",
+          isoBox("mvhd", mvhd15),
+          isoBox(
+            "udta",
+            isoBox("meta", u32be(0), isoBox("ilst", makeIlstText("©nam", "短片"))),
+          ),
+        ),
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(makeRangeResponse(mp4WithMvhd)),
+      );
+
+      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/short.mp4", vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>短片>example.com · MP4>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[1].slice(2))).toMatchObject({
+        d: 15,
+        c: "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
+      });
+      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      expect(previewVideo?.currentTimeHistory).toEqual([1.5]);
+      expect(previewVideo?.cleaned).toBe(true);
+    }
+
+    // 2. 无扩展名音频直链（HEAD audio/mpeg）：读内嵌 APIC 封面出 WebP，&1 保留 #ext=.mp3 与默认音频封面
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv({ probeDuration: 200 });
+      const mp3Bytes = makeMp3WithCover("签名音频", "歌手甲", FAKE_JPEG);
+      const url = "https://cdn.example.com/signed/audio-blob";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_input: unknown, init?: RequestInit) => {
+          if (init?.method === "HEAD") {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              headers: {
+                get: (k: string) =>
+                  k.toLowerCase() === "content-type" ? "audio/mpeg" : null,
+              },
+              body: { cancel: vi.fn(async () => {}) },
+            } as unknown as Response);
+          }
+          return Promise.resolve(makeRangeResponse(mp3Bytes));
+        }),
+      );
+
+      await InputPlatformAnalysis.Analysis(`@${url}`, vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>签名音频>歌手甲>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[1].slice(2))).toMatchObject({
+        s: "s://cdn.example.com/signed/audio-blob#ext=.mp3",
+        o: "s://cdn.example.com/signed/audio-blob",
+        c: "s://r.iirose.com/i/26/12/3/3/4909-NT.jpg",
+      });
+    }
+
+    // 3. 无扩展名视频直链（HEAD video/mp4）：原生 <video> 抽帧出 WebP，&1 用默认视频封面
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv({ probeDuration: 90 });
+      const url = "https://cdn.example.com/signed/video-blob";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_input: unknown, init?: RequestInit) => {
+          if (init?.method === "HEAD") {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              headers: {
+                get: (k: string) =>
+                  k.toLowerCase() === "content-type" ? "video/mp4" : null,
+              },
+              body: { cancel: vi.fn(async () => {}) },
+            } as unknown as Response);
+          }
+          return Promise.reject(new Error("no range"));
+        }),
+      );
+
+      await InputPlatformAnalysis.Analysis(`@${url}`, vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[1].slice(2)).c).toBe(
+        "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
+      );
+      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      expect(previewVideo?.src).toBe(url);
+      expect(previewVideo?.currentTimeHistory).toEqual([2]);
+      expect(previewVideo?.cleaned).toBe(true);
+    }
+
+    // 4. 无扩展名 HLS 直链（HEAD mpegurl）：Hls.loadSource 用干净原 URL（不含 #ext=），&1 保留 #ext=.m3u8
+    {
+      vi.restoreAllMocks();
+      resetWebpCanvasExportSupportCache();
+      const env = setupPreviewEnv({ hlsBehavior: "ok" });
+      const url = "https://stream.example.com/signed/hls-blob";
+      const liveM3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_input: unknown, init?: RequestInit) => {
+          if (init?.method === "HEAD") {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              headers: {
+                get: (k: string) =>
+                  k.toLowerCase() === "content-type"
+                    ? "application/vnd.apple.mpegurl"
+                    : null,
+              },
+              body: { cancel: vi.fn(async () => {}) },
+            } as unknown as Response);
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            url,
+            headers: { get: () => null },
+            text: async () => liveM3u8,
+          } as unknown as Response);
+        }),
+      );
+
+      await InputPlatformAnalysis.Analysis(`@${url}`, vi.fn());
+
+      expect(env.sent).toHaveLength(2);
+      expect(env.hlsLoadedSources).toEqual([url]);
+      expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[1].slice(2))).toMatchObject({
+        s: "s://stream.example.com/signed/hls-blob#ext=.m3u8",
+        o: "s://stream.example.com/signed/hls-blob",
+        c: "s://r.iirose.com/i/26/12/3/3/4911-CG.jpg",
+      });
+    }
   });
 });

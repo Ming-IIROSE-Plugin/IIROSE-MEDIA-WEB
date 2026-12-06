@@ -1,7 +1,12 @@
 import {
   buildCorsProxyUrl,
+  createTimeoutSignal,
+  DEFAULT_MEDIA_PROBE_TIMEOUT_MS,
   getEffectiveCorsProxy,
+  isAbortLikeError,
+  parseHttpUrl,
   ParseMediaMetaData,
+  parsePositiveInt,
 } from "./parseMediaMetaData";
 
 declare const GM_xmlhttpRequest: any;
@@ -33,7 +38,7 @@ export type DirectMediaFormat =
   | "video";
 
 /**
- * 房间里播不了、要在发送前拦下的原因（Entry 9）：
+ * 房间里播不了、要在发送前拦下的原因：
  * - `cors`：HLS / FLV 直连被浏览器拦下、代理读得到，即源站没开跨域，宿站 hls.js / flv.js 读不到；
  * - `gone`：带扩展名的直链读到 404 / 410，已失效；
  * - `unsupported`：宿站/浏览器明确不支持的媒体格式（如 MPD / WMA / WMV / AVI 等）。
@@ -54,13 +59,13 @@ export interface DirectMediaProbeResult {
   isLive?: boolean;
   /** 识别到的格式标识 */
   format?: DirectMediaFormat;
-  /** 探测阶段拿到的 HTTP 元信息（供下游 13.3/13.4 消费） */
+  /** 探测阶段拿到的 HTTP 元信息（供下游元数据与容器解析消费） */
   contentType?: string;
   contentDisposition?: string;
   contentLength?: number;
   /** 明确收到的 HTTP 状态码（如 404/410） */
   httpStatus?: number;
-  /** 已拉取的 M3U8 文本（供下游 13.3 提取标题，零重复拉取） */
+  /** 已拉取的 M3U8 文本（供下游提取标题，零重复拉取） */
   m3u8Text?: string;
   /** 有值时不发卡片和 `&1`，也不交还宿站，只提示点播者（此时 isMedia 为 false） */
   blocked?: DirectMediaBlock;
@@ -103,14 +108,6 @@ function stripQueryAndHash(url: string): string {
 /** 已失效：只认 404 / 410（401 / 403 可能只是防盗链或签名过期） */
 function isGoneStatus(status: number | undefined): status is 404 | 410 {
   return status === 404 || status === 410;
-}
-
-function parsePositiveInt(raw: string | null | undefined): number | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const n = Number(trimmed);
-  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
 function extractContentLength(response: Response): number | undefined {
@@ -470,7 +467,7 @@ export class UrlExtractor {
   }
 
   /**
-   * FLV 发送前检查（Entry 9 + FLV 头时长补齐）：宿站 flv.js 要求源站开跨域，且宿站对 `d: 0` 会立即停播。
+   * FLV 发送前检查：宿站 flv.js 要求源站开跨域，且宿站对 `d: 0` 会立即停播。
    * 判定顺序：超时 → 失效 → 没开跨域；检查通过时带回直连响应开头解出的时长/直播态（不再额外跑 `<video>` 探测）。
    */
   private static async checkFlvPlayable(
@@ -519,7 +516,7 @@ export class UrlExtractor {
    */
   public static async probeDirectMedia(
     url: string,
-    timeoutMs: number = 8000,
+    timeoutMs: number = DEFAULT_MEDIA_PROBE_TIMEOUT_MS,
   ): Promise<DirectMediaProbeResult> {
     // 0. 明确不支持的媒体格式零请求拦下并提示，不再交还宿站公屏
     const unsupportedExt = this.matchUnsupportedExtension(url);
@@ -532,8 +529,7 @@ export class UrlExtractor {
 
     const deadline = Date.now() + timeoutMs;
     const remainingMs = () => Math.max(0, deadline - Date.now());
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const { signal, cleanup } = createTimeoutSignal(timeoutMs);
 
     try {
       const cleanPath = stripQueryAndHash(url);
@@ -549,9 +545,9 @@ export class UrlExtractor {
         });
         const meta = await ParseMediaMetaData.probeAudioDuration(url, {
           timeoutMs: remainingMs(),
-          signal: controller.signal,
+          signal,
         });
-        if (meta.timedOut || controller.signal.aborted) {
+        if (meta.timedOut || signal.aborted) {
           return { isMedia: false, timedOut: true };
         }
         return {
@@ -577,11 +573,11 @@ export class UrlExtractor {
         if (format === "m3u8") {
           const meta = await ParseMediaMetaData.probeM3U8(url, {
             timeoutMs: remainingMs(),
-            signal: controller.signal,
+            signal,
             corsProxy: this.getCorsUrl(),
           });
           // 判定顺序固定：超时 → 失效 → 没开跨域（既失效又没开跨域时只提示失效）
-          if (meta.timedOut || controller.signal.aborted) {
+          if (meta.timedOut || signal.aborted) {
             return { isMedia: false, timedOut: true };
           }
           if (isGoneStatus(meta.httpStatus)) {
@@ -609,7 +605,7 @@ export class UrlExtractor {
           const flv = await this.checkFlvPlayable(url, {
             hasExplicitExt: true,
             timeoutMs: remainingMs(),
-            signal: controller.signal,
+            signal,
             corsProxy: this.getCorsUrl(),
           });
           if (flv.stop) return flv.stop;
@@ -625,9 +621,9 @@ export class UrlExtractor {
 
         const meta = await ParseMediaMetaData.probeVideoDuration(url, {
           timeoutMs: remainingMs(),
-          signal: controller.signal,
+          signal,
         });
-        if (meta.timedOut || controller.signal.aborted) {
+        if (meta.timedOut || signal.aborted) {
           return { isMedia: false, timedOut: true };
         }
         return {
@@ -644,17 +640,17 @@ export class UrlExtractor {
       const cors = this.getCorsUrl();
       let response = await fetch(buildCorsProxyUrl(url, cors), {
         method: "HEAD",
-        signal: controller.signal,
+        signal,
       });
 
       if (response && HEAD_FALLBACK_STATUSES.has(response.status)) {
-        if (controller.signal.aborted || remainingMs() <= 0) {
+        if (signal.aborted || remainingMs() <= 0) {
           return { isMedia: false, timedOut: true };
         }
         response = await fetch(buildCorsProxyUrl(url, cors, 1), {
           method: "GET",
           headers: { Range: "bytes=0-0" },
-          signal: controller.signal,
+          signal,
         });
         response.body?.cancel?.().catch(() => {});
       }
@@ -683,7 +679,7 @@ export class UrlExtractor {
         };
       }
 
-      if (controller.signal.aborted || remainingMs() <= 0) {
+      if (signal.aborted || remainingMs() <= 0) {
         return { isMedia: false, timedOut: true };
       }
 
@@ -696,10 +692,10 @@ export class UrlExtractor {
         });
         const meta = await ParseMediaMetaData.probeM3U8(url, {
           timeoutMs: remainingMs(),
-          signal: controller.signal,
+          signal,
           corsProxy: cors,
         });
-        if (meta.timedOut || controller.signal.aborted) {
+        if (meta.timedOut || signal.aborted) {
           return { isMedia: false, timedOut: true };
         }
         // 无扩展名读到 404 / 410 照旧交还宿站、不提示；只按没开跨域拦下
@@ -733,7 +729,7 @@ export class UrlExtractor {
         const flv = await this.checkFlvPlayable(url, {
           hasExplicitExt: false,
           timeoutMs: remainingMs(),
-          signal: controller.signal,
+          signal,
           corsProxy: cors,
         });
         if (flv.stop) return flv.stop;
@@ -760,9 +756,9 @@ export class UrlExtractor {
         });
         const meta = await ParseMediaMetaData.probeAudioDuration(url, {
           timeoutMs: remainingMs(),
-          signal: controller.signal,
+          signal,
         });
-        if (meta.timedOut || controller.signal.aborted) {
+        if (meta.timedOut || signal.aborted) {
           return { isMedia: false, timedOut: true };
         }
         return {
@@ -788,9 +784,9 @@ export class UrlExtractor {
         });
         const meta = await ParseMediaMetaData.probeVideoDuration(url, {
           timeoutMs: remainingMs(),
-          signal: controller.signal,
+          signal,
         });
-        if (meta.timedOut || controller.signal.aborted) {
+        if (meta.timedOut || signal.aborted) {
           return { isMedia: false, timedOut: true };
         }
         return {
@@ -807,17 +803,13 @@ export class UrlExtractor {
       }
 
       return { isMedia: false, contentType };
-    } catch (error: any) {
-      if (
-        controller.signal.aborted ||
-        error?.name === "AbortError" ||
-        error?.name === "TimeoutError"
-      ) {
+    } catch (error: unknown) {
+      if (signal.aborted || isAbortLikeError(error)) {
         return { isMedia: false, timedOut: true };
       }
       return { isMedia: false };
     } finally {
-      clearTimeout(timeoutId);
+      cleanup();
     }
   }
 
@@ -901,18 +893,13 @@ export class UrlExtractor {
       const res = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
       // 代理自己跟随跳转时用 X-Final-Url 告诉最终地址：最终那一跳回什么状态码都取它。
       // 跟随后响应体是最终页面，第一个链接不是目标，所以有这个头就不再看响应体
-      const finalUrl = res.headers?.get?.("x-final-url");
-      try {
-        const parsed = finalUrl ? new URL(finalUrl) : undefined;
-        if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
-          res.body?.cancel?.().catch(() => {});
-          return parsed.href;
-        }
-      } catch {
-        // 不是合法地址：当作没有这个头，走下面的旧逻辑
+      const finalUrl = parseHttpUrl(res.headers?.get?.("x-final-url"));
+      if (finalUrl) {
+        res.body?.cancel?.().catch(() => {});
+        return finalUrl;
       }
       const html = await res.text();
-      // 腾讯云反代 302 时返回的响应体格式为 <a href="目标长链">Found</a>
+      // 兼容未返回 X-Final-Url 的旧代理：302 响应体可能为 <a href="目标长链">Found</a>
       const hrefMatch = html.match(/<a\s+href="([^"]+)">/i);
       if (hrefMatch) {
         return hrefMatch[1].replace(/&amp;/g, "&");

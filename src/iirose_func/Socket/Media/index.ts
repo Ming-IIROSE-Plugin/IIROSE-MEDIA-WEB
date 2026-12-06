@@ -1,6 +1,16 @@
+function resolveMediaTypeKey(media: MediaData): string {
+  if (
+    media.origin &&
+    media.origin !== "null" &&
+    media.origin !== "undefined"
+  ) {
+    return media.origin;
+  }
+  return media.type;
+}
+
 export class Media {
   public mediaCard(media: MediaData) {
-    console.log(media);
     function parseBitrate(bitrate: number | string): string | number {
       switch (bitrate) {
         case 10000:
@@ -147,17 +157,7 @@ export class Media {
       bilibililive: "*8",
     };
 
-    let t: string;
-
-    if (
-      media.origin &&
-      media.origin !== "null" &&
-      media.origin !== "undefined"
-    ) {
-      t = media.origin;
-    } else {
-      t = media.type;
-    }
+    const t = resolveMediaTypeKey(media);
     const medianame = encodeHTML(media.name);
     const mediasinger = encodeHTML(media.singer);
     const mediacolor = encodeHTML(media.color);
@@ -168,7 +168,6 @@ export class Media {
         mc: media.color,
         i: timestamp,
       };
-      console.log(JSON.stringify(data));
       return JSON.stringify(data);
     } else {
       const data = {
@@ -176,7 +175,6 @@ export class Media {
         mc: media.color,
         i: timestamp,
       };
-      console.log(JSON.stringify(data));
       return JSON.stringify(data);
     }
   }
@@ -207,16 +205,7 @@ export class Media {
       bilibililive: "!8",
     };
 
-    let t: string;
-    if (
-      media.origin &&
-      media.origin !== "null" &&
-      media.origin !== "undefined"
-    ) {
-      t = media.origin;
-    } else {
-      t = media.type;
-    }
+    const t = resolveMediaTypeKey(media);
     try {
       const data = JSON.stringify({
         s: media.url.substring(4),
@@ -228,17 +217,10 @@ export class Media {
         o: media.link.substring(4),
         l: media.lyrics,
       });
-      console.log(`&1${data}`);
       return `&1${data}`;
     } catch (error) {
-      console.log(error);
+      console.error(error);
       return ``;
     }
-
-    // if(media.type === 'video'){
-    //     return `&1${data}`;
-    // } else {
-    //     return `&0${data}`;
-    // }
   }
 }

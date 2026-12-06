@@ -32,7 +32,8 @@ python3 scripts/deploy_function_package.py --name Cors-Anywhere --region ap-guan
 
 - **证书校验**：上游证书必须校验（不设 `rejectUnauthorized: false`）。
 - **`set-cookie` 隔离**：上游 `set-cookie` 只放在 `X-Proxy-Set-Cookie` 里、不原样透传（否则会往代理域名种 cookie）。
-- **跟随跳转与 `X-Final-Url`**：GET / HEAD 由代理自己跟随 301 / 302 / 303 / 307 / 308，最多 5 跳，返回最终那一跳（`X-Proxy-Content-Length`、`maxBytes` 与 200 截断、`X-Proxy-Set-Cookie` 都按它），并用 `X-Final-Url` 写明最终地址（没有跳转时就是请求地址，`Access-Control-Expose-Headers` 里只多这一项）。第 6 次跳转、成环、`Location` 不是 http(s) 或解析不了时回 502，不把 `Location` 交给浏览器；POST 不跟随，3xx 照旧交回。跳到另一个源（协议、主机、端口任一不同）起不再带 `cookie` 参数给的 Cookie 和 Authorization，跳回原来的源也不带。
+- **`OPTIONS` 预检、头暴露与截断保护**：本地短路 `OPTIONS` 预检回 `204`（`Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`、`Access-Control-Allow-Headers: *`、`Access-Control-Max-Age: 86400`），消除广州 / 香港网关配置漂移；`Access-Control-Expose-Headers` 完整暴露 `X-Proxy-Set-Cookie, Content-Disposition, Content-Range, Content-Length, Accept-Ranges, X-Proxy-Content-Length, X-Proxy-Truncated, X-Final-Url`；上游真实 `Content-Length` 透出在 `X-Proxy-Content-Length`（因 SCF 函数 URL 网关会把 `HEAD` 的 `Content-Length` 改写为 `0`）；支持 `maxBytes`（上限 4 MiB、不透传至上游）及「带 `Range` 但上游无视回 `200` 时按 64 KiB 默认上限截断」保护，截断时立即断开上游并带 `X-Proxy-Truncated: 1`（请求带 `Range` 或 `maxBytes` 时向上游强制 `Accept-Encoding: identity`）。
+- **跟随跳转与 `X-Final-Url`**：GET / HEAD 由代理自己跟随 301 / 302 / 303 / 307 / 308，最多 5 跳（未转义 UTF-8 `Location` 先由 latin1 还原；无 `Location` 的 3xx 原样交回），返回最终那一跳（`X-Proxy-Content-Length`、`maxBytes` 与 200 截断、`X-Proxy-Set-Cookie` 都按它），并用 `X-Final-Url` 写明最终地址（没有跳转时就是请求地址）。第 6 次跳转、成环、`Location` 不是 http(s) 或解析不了时回 502，不把 `Location` 交给浏览器；POST 不跟随，3xx 照旧交回。跳到另一个源（协议、主机、端口任一不同）起不再带 `cookie` 参数给的 Cookie 和 Authorization，跳回原来的源也不带。
 - **只连公网**：任何方法的起点和每一跳都先查实际要连的地址——IP 字面量（含十进制、十六进制、IPv4 映射等写法）直接查，域名查连接用的那次解析结果（解析出多个地址时有一个在范围内就整条拒掉）——命中回 403、不连接，查不了也当拦截。范围见 `_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md` §4.3（含腾讯云元数据 `169.254.0.23`）。部署的函数没有放行内网的开关（环境变量、请求参数都没有）；单测要连本机上游，只能在测试代码里经 `createRequestHandler` 注入放行。
 - **时限**：从发出第一跳到收到最终那一跳的响应头合计 20 秒（B 站 412 换 UA 重放也算在内），到点回 504；响应体另按每跳 20 秒无数据超时。
 
@@ -69,11 +70,12 @@ B 站 `x/web-interface/view`（点播取详情）在**未登录 + 浏览器 UA**
 
 ```bash
 npm run build
+npx vitest run src/Api/corsAnywhereProxy.test.ts
 node --test "cloud/sync/*.test.js"
 python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
 ```
 
-同步函数的门禁测试基于 Node 内置 `node:test`（零依赖、零网络）。注意 `node --test cloud/sync/` 这类目录写法在当前 Node 下不会展开目录内的测试文件，因此命令显式给出 glob。
+代理函数的门禁测试在 `src/Api/corsAnywhereProxy.test.ts`（基于本机回环上游，覆盖 `OPTIONS`/`HEAD`/`Range`/`maxBytes`/跳转/SSRF/412 重放，零外网依赖）。同步函数的门禁测试基于 Node 内置 `node:test`（零依赖、零网络）。注意 `node --test cloud/sync/` 这类目录写法在当前 Node 下不会展开目录内的测试文件，因此命令显式给出 glob。
 
 ## IIROSE-MEDIA-SYNC 自动部署
 

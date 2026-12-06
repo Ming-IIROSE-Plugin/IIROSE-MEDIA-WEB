@@ -79,7 +79,7 @@ export interface DirectMediaCardPreviewInput {
   format?: DirectMediaFormat;
   isLive?: boolean;
   duration?: number;
-  /** 13.4 本来就会读的范围内拿到的音频内嵌封面（MP3 / M4A / FLAC） */
+  /** 容器头部探测已读范围内拿到的音频内嵌封面（MP3 / M4A / FLAC） */
   embeddedCover?: DirectMediaEmbeddedCover;
   /** 本次提取预算（毫秒）；内部仍会封顶于 DIRECT_MEDIA_PREVIEW_TIMEOUT_MS */
   timeoutMs?: number;
@@ -689,7 +689,7 @@ export function extractVideoFramePreview(
 /**
  * 直链聊天卡片真预览图统一入口：
  * - 先确认浏览器支持画布导出 WebP 且剩余预算 > 0；
- * - MP3 / M4A / FLAC 消费 13.4 已读范围内的内嵌封面；
+ * - MP3 / M4A / FLAC 消费容器头部已读范围内的内嵌封面；
  * - MP4 / WebM / M4V / MOV / MKV / M3U8 走跨域直连视频抽帧（不含 FLV）；
  * - 任意不可用、超限或超时均静默返回 `undefined` 回退默认封面。
  */

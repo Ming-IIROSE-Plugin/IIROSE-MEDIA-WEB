@@ -38,7 +38,7 @@ export function resolveDirectMediaCoverKind({
   return type === "video" ? "video" : "audio";
 }
 
-/** 三态默认封面：直链组装的缺省值，也是 Entry 7 提取失败时的兜底出口 */
+/** 三态默认封面：直链组装的缺省值，也是聊天卡片预览图提取失败时的兜底出口 */
 export function resolveDefaultDirectMediaCover(
   input: DirectMediaCoverKindInput,
 ): string {

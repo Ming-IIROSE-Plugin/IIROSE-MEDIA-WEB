@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Media } from "./index";
 
 function makeMedia(overrides: Partial<MediaData> = {}): MediaData {
@@ -18,8 +18,11 @@ function makeMedia(overrides: Partial<MediaData> = {}): MediaData {
 }
 
 describe("Socket/Media", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("视频卡片 durationToText 对浮点秒取整，不出现小数尾巴或 60 秒进位错乱", () => {
-    vi.spyOn(console, "log").mockImplementation(() => {});
     const media = new Media();
 
     const cardFloat = JSON.parse(
@@ -46,7 +49,6 @@ describe("Socket/Media", () => {
   });
 
   it("mediaEvent 在 s 字段保留 #ext=.xxx，同时在 o 字段保留原始链接", () => {
-    vi.spyOn(console, "log").mockImplementation(() => {});
     const media = new Media();
     const raw = media.mediaEvent(
       makeMedia({
@@ -66,7 +68,6 @@ describe("Socket/Media", () => {
   });
 
   it("双封面隔离：mediaCard 优先取 cardCover（空白回退 cover），mediaEvent 恒取 cover 且绝不带入 data:", () => {
-    vi.spyOn(console, "log").mockImplementation(() => {});
     const media = new Media();
     const webpPreview = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
     const defaultHttps = "https://r.iirose.com/i/26/12/3/3/4908-O6.jpg";
@@ -110,5 +111,41 @@ describe("Socket/Media", () => {
       media.mediaCard(makeMedia({ cover: defaultHttps, cardCover: undefined })),
     );
     expect(missingCard.m).toContain(`>${defaultHttps}>`);
+  });
+
+  it("发包日志与异常契约：正常不调 console.log，mediaEvent 异常走 console.error 并返回空串", () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const media = new Media();
+
+    // 正常音频（origin 字符串 "null" / "undefined" 均回退 type）与视频发包均零 console.log
+    const musicCard = JSON.parse(
+      media.mediaCard(makeMedia({ type: "music", origin: "null" })),
+    );
+    expect(musicCard.m.startsWith("m__4=0>")).toBe(true);
+    const musicEvent = JSON.parse(
+      media.mediaEvent(makeMedia({ type: "music", origin: "undefined" })).slice(2),
+    );
+    expect(musicEvent.b).toBe("=0");
+
+    const videoCard = JSON.parse(
+      media.mediaCard(makeMedia({ type: "video", origin: "bilibili" })),
+    );
+    expect(videoCard.m.startsWith("m__4*3>")).toBe(true);
+    const videoEvent = JSON.parse(
+      media.mediaEvent(makeMedia({ type: "video", origin: "bilibili" })).slice(2),
+    );
+    expect(videoEvent.b).toBe("!3");
+
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // 异常场景（如 url 缺失导致 substring 抛错）：打 console.error、不抛错、返回空串
+    const broken = media.mediaEvent(
+      makeMedia({ url: undefined as unknown as string }),
+    );
+    expect(broken).toBe("");
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledOnce();
   });
 });

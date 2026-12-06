@@ -4,7 +4,7 @@ import { readJson, writeJson } from "../storage/localStore";
 
 declare global {
   interface Window {
-    device: number | 1 | 7; // 1: 电脑的游览器, 7: Windows app
+    device: number | 1 | 7; // 1: 电脑的浏览器, 7: Windows app
     ClientLocation?: "CN" | "Global";
     iirosemedia?: {
       cors?: string;

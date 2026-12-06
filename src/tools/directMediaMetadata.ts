@@ -39,7 +39,7 @@ export interface DirectMediaContainerTags {
   duration?: number;
   /** 音频采样率（Hz） */
   sampleRate?: number;
-  /** 预留内嵌封面字节钩子（APIC / covr / PICTURE），由 Entry 7 消费 */
+  /** 内嵌封面字节（APIC / covr / PICTURE），供聊天卡片预览图提取使用 */
   cover?: DirectMediaEmbeddedCover;
 }
 

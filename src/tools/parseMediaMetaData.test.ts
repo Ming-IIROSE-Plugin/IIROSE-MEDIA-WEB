@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SendFetch } from "../Api";
 import {
+  createTimeoutSignal,
+  isAbortLikeError,
   LIVE_STREAM_DEFAULT_DURATION,
+  MAX_DIRECT_MEDIA_DURATION,
   parseFlvHeaderDuration,
+  parseHttpUrl,
   ParseMediaMetaData,
+  parsePositiveInt,
 } from "./parseMediaMetaData";
 
 function textResponse(
@@ -830,6 +835,114 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         duration: 1,
       });
 
+      // 24 小时上限边界合法
+      expect(
+        parseFlvHeaderDuration(
+          makeFlvWithMeta({
+            props: [["duration", [0x00, ...amf0Double(MAX_DIRECT_MEDIA_DURATION)]]],
+          }),
+          true,
+        ),
+      ).toEqual({ kind: "vod", duration: MAX_DIRECT_MEDIA_DURATION });
+
+      // 超限、NaN、Infinity、负时长均落直播
+      for (const bad of [
+        MAX_DIRECT_MEDIA_DURATION + 1,
+        1e9,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        -12.5,
+      ]) {
+        expect(
+          parseFlvHeaderDuration(
+            makeFlvWithMeta({ props: [["duration", [0x00, ...amf0Double(bad)]]] }),
+            true,
+          ),
+          String(bad),
+        ).toEqual({ kind: "live" });
+      }
+
+      // 嵌套 AMF0（Object + ECMA Array + Strict Array + Null/Undefined/Date/LongString）跳过后正确读出 duration
+      const nestedObject: number[] = [
+        0x03,
+        ...amf0String("nested"),
+        0x08,
+        0, 0, 0, 1,
+        ...amf0String("arr"),
+        0x0a,
+        0, 0, 0, 3,
+        0x05, // Null
+        0x06, // Undefined
+        0x0b, ...amf0Double(1700000000000), 0x00, 0x00, // Date
+        0x00, 0x00, 0x09, // end ECMA Array
+        ...amf0String("long"),
+        0x0c, 0, 0, 0, 4, 0x74, 0x65, 0x73, 0x74, // Long String "test"
+        0x00, 0x00, 0x09, // end Object
+      ];
+      expect(
+        parseFlvHeaderDuration(
+          makeFlvWithMeta({
+            props: [
+              ["keyframes", nestedObject],
+              ["duration", [0x00, ...amf0Double(95.4)]],
+            ],
+          }),
+          true,
+        ),
+      ).toEqual({ kind: "vod", duration: 95 });
+
+      // 超过 AMF0 最大嵌套深度安全降级为 live，不栈溢出
+      let deepObj: number[] = [0x00, ...amf0Double(1)];
+      for (let d = 0; d < 10; d++) {
+        deepObj = [0x03, ...amf0String("x"), ...deepObj, 0x00, 0x00, 0x09];
+      }
+      expect(
+        parseFlvHeaderDuration(
+          makeFlvWithMeta({
+            props: [
+              ["deep", deepObj],
+              ["duration", [0x00, ...amf0Double(50)]],
+            ],
+          }),
+          true,
+        ),
+      ).toEqual({ kind: "live" });
+
+      // 双 ScriptData：首 tag 为 onCuePoint，第二 tag 为 onMetaData
+      {
+        const makeScriptTag = (eventName: string, props: Array<[string, number[]]>) => {
+          const body: number[] = [
+            0x02,
+            ...amf0String(eventName),
+            0x08,
+            0, 0, 0, props.length,
+          ];
+          for (const [k, v] of props) body.push(...amf0String(k), ...v);
+          body.push(0x00, 0x00, 0x09);
+          const sz = body.length;
+          const prevSize = 11 + sz;
+          return [
+            18, (sz >> 16) & 0xff, (sz >> 8) & 0xff, sz & 0xff,
+            0, 0, 0, 0, 0, 0, 0,
+            ...body,
+            (prevSize >>> 24) & 0xff,
+            (prevSize >>> 16) & 0xff,
+            (prevSize >>> 8) & 0xff,
+            prevSize & 0xff,
+          ];
+        };
+        const twoScriptFlv = new Uint8Array([
+          0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9,
+          0, 0, 0, 0,
+          ...makeScriptTag("onCuePoint", [["name", [0x02, ...amf0String("intro")]]]),
+          ...makeScriptTag("onMetaData", [["duration", [0x00, ...amf0Double(77.2)]]]),
+        ]);
+        expect(parseFlvHeaderDuration(twoScriptFlv, true)).toEqual({
+          kind: "vod",
+          duration: 77,
+        });
+      }
+
       // 声明超大 ScriptData（如含 100 KB keyframes）但 duration 在前部：不等完整 tag 立即出结果
       const hugeKeyframes = makeFlvWithMeta({
         declaredTagSize: 120 * 1024,
@@ -840,7 +953,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         duration: 126,
       });
 
-      // duration === 0 或缺少 duration 或首 tag 直接是视频：均为直播流
+      // duration === 0 或缺少 duration 或首 tag 直接是音频（tagType=8）/ 视频（tagType=9）：均为直播流
       expect(
         parseFlvHeaderDuration(
           makeFlvWithMeta({ props: [["duration", [0x00, ...amf0Double(0)]]] }),
@@ -854,6 +967,9 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         ),
       ).toEqual({ kind: "live" });
       expect(
+        parseFlvHeaderDuration(makeFlvWithMeta({ tagType: 8 }), false),
+      ).toEqual({ kind: "live" });
+      expect(
         parseFlvHeaderDuration(makeFlvWithMeta({ tagType: 9 }), false),
       ).toEqual({ kind: "live" });
 
@@ -864,6 +980,88 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       expect(
         parseFlvHeaderDuration(new Uint8Array([0x46, 0x4c, 0x56]), true),
       ).toEqual({ kind: "not_flv" });
+    });
+
+    it("直连 2xx FLV 流式读头：16 KiB 截停落直播并取消流；2xx HTML 不误判直播", async () => {
+      // 1. 16 KiB 截停：合法 FLV 头 + 超大 onMetaData，前 16 KiB 全是填充字符串（无 duration）
+      const filler = new Uint8Array(20 * 1024).fill(0x61);
+      const longStrPayload = new Uint8Array([
+        0x02, ...amf0String("onMetaData"),
+        0x08, 0, 0, 0, 2,
+        ...amf0String("pad"), 0x0c,
+        (filler.length >>> 24) & 0xff,
+        (filler.length >>> 16) & 0xff,
+        (filler.length >>> 8) & 0xff,
+        filler.length & 0xff,
+        ...filler,
+      ]);
+      const dataSize = longStrPayload.length;
+      const hugeFlv = new Uint8Array([
+        0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9,
+        0, 0, 0, 0,
+        18, (dataSize >> 16) & 0xff, (dataSize >> 8) & 0xff, dataSize & 0xff,
+        0, 0, 0, 0, 0, 0, 0,
+        ...longStrPayload,
+      ]);
+      let chunkIndex = 0;
+      let capCancelled = false;
+      const cappedStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            const start = chunkIndex * 4096;
+            chunkIndex++;
+            if (start >= hugeFlv.length) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(hugeFlv.subarray(start, start + 4096));
+          },
+          cancel() {
+            capCancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          body: cappedStream,
+        } as unknown as Response),
+      );
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target),
+      ).resolves.toEqual({
+        httpStatus: 200,
+        duration: LIVE_STREAM_DEFAULT_DURATION,
+        isLive: true,
+      });
+      expect(chunkIndex).toBe(4); // 4 * 4096 = 16 KiB 即截停
+      expect(capCancelled).toBe(true);
+
+      // 2. 2xx HTML 响应：不是 FLV，不误判直播也不返回时长，立即取消流
+      let htmlCancelled = false;
+      const htmlStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("<html>blocked</html>"));
+        },
+        cancel() {
+          htmlCancelled = true;
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          body: htmlStream,
+        } as unknown as Response),
+      );
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target),
+      ).resolves.toEqual({ httpStatus: 200 });
+      expect(htmlCancelled).toBe(true);
     });
 
     it("直连 2xx FLV 流式读头：分片送达可解出点播时长并在拿完即取消流；直播流返回 21600s；挂起仍受 8s 超时约束", async () => {
@@ -960,5 +1158,101 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       await expect(pending).resolves.toEqual({ timedOut: true });
       expect(stallCancelled).toBe(true);
     });
+  });
+});
+
+describe("直链探测共享底层工具", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("parseHttpUrl：仅放行 http/https 并规范化 href，其余或非法串返回 undefined", () => {
+    expect(parseHttpUrl("https://cdn.example.com/a.mp3?x=1")).toBe(
+      "https://cdn.example.com/a.mp3?x=1",
+    );
+    expect(parseHttpUrl("http://example.com")).toBe("http://example.com/");
+    for (const bad of [
+      undefined,
+      null,
+      "",
+      "   ",
+      "not a url",
+      "ftp://files.example.com/a.mp3",
+      "javascript:alert(1)",
+      "data:text/plain,hi",
+    ]) {
+      expect(parseHttpUrl(bad), String(bad)).toBeUndefined();
+    }
+  });
+
+  it("parsePositiveInt 与 isAbortLikeError：边界值精确判定", () => {
+    expect(parsePositiveInt("123")).toBe(123);
+    expect(parsePositiveInt(" 4096 ")).toBe(4096);
+    for (const bad of [
+      undefined,
+      null,
+      "",
+      "0",
+      "-1",
+      "12.3",
+      "12px",
+      "9007199254740992", // MAX_SAFE_INTEGER + 1
+    ]) {
+      expect(parsePositiveInt(bad), String(bad)).toBeUndefined();
+    }
+
+    const abortErr = new Error("aborted");
+    abortErr.name = "AbortError";
+    const timeoutErr = new Error("timed out");
+    timeoutErr.name = "TimeoutError";
+    expect(isAbortLikeError(abortErr)).toBe(true);
+    expect(isAbortLikeError(timeoutErr)).toBe(true);
+    expect(isAbortLikeError(new TypeError("Failed to fetch"))).toBe(false);
+    expect(isAbortLikeError(null)).toBe(false);
+    expect(isAbortLikeError("AbortError")).toBe(false);
+  });
+
+  it("createTimeoutSignal：超时中止、外部信号联动，cleanup 清除定时器与外部监听", () => {
+    vi.useFakeTimers();
+
+    // 1. 到点自动中止并清外部监听与定时器
+    const ext1 = new AbortController();
+    const removeSpy1 = vi.spyOn(ext1.signal, "removeEventListener");
+    const t1 = createTimeoutSignal(1000, ext1.signal);
+    expect(t1.signal.aborted).toBe(false);
+    vi.advanceTimersByTime(999);
+    expect(t1.signal.aborted).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(t1.signal.aborted).toBe(true);
+    expect(removeSpy1).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    t1.cleanup();
+
+    // 2. 正常 cleanup 清定时器与外部监听，后续到点或外部 abort 都不触发
+    const ext2 = new AbortController();
+    const removeSpy = vi.spyOn(ext2.signal, "removeEventListener");
+    const t2 = createTimeoutSignal(1000, ext2.signal);
+    t2.cleanup();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(2000);
+    ext2.abort();
+    expect(t2.signal.aborted).toBe(false);
+
+    // 3. 外部信号中止立即联动并清定时器（未调 cleanup 之前即清零）
+    const ext3 = new AbortController();
+    const t3 = createTimeoutSignal(5000, ext3.signal);
+    ext3.abort();
+    expect(t3.signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    t3.cleanup();
+
+    // 4. 传入已中止的外部信号：立即可见 aborted 且不挂定时器
+    const ext4 = AbortSignal.abort();
+    const t4 = createTimeoutSignal(5000, ext4);
+    expect(t4.signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    t4.cleanup();
   });
 });

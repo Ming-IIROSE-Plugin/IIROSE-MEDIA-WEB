@@ -17,7 +17,10 @@ import {
   isAudioEmbeddedCoverFormat,
   supportsWebpCanvasExport,
 } from "../tools/directMediaPreview";
-import { MAX_DIRECT_MEDIA_DURATION } from "../tools/parseMediaMetaData";
+import {
+  DEFAULT_MEDIA_PROBE_TIMEOUT_MS,
+  MAX_DIRECT_MEDIA_DURATION,
+} from "../tools/parseMediaMetaData";
 import {
   type DirectMediaBlock,
   type DirectMediaProbeResult,
@@ -63,6 +66,18 @@ function isTrustedDirectMediaDuration(value: unknown): value is number {
   );
 }
 
+/** 优先取可信的探测时长，其次取可信的容器时长；两者都不可信返回 `undefined` */
+function resolveTrustedDuration(
+  probeDuration: unknown,
+  containerDuration: unknown,
+): number | undefined {
+  if (isTrustedDirectMediaDuration(probeDuration)) return probeDuration;
+  if (isTrustedDirectMediaDuration(containerDuration)) {
+    return containerDuration;
+  }
+  return undefined;
+}
+
 /**
  * 直链在发送前被拦下时给点播者的提示（Entry 9）。三类文案只在这里产出；
  * 失效提示带实际拿到的状态码、不支持格式带格式标识（括号均为全角），是维护者定的例外。
@@ -81,8 +96,8 @@ export function directMediaBlockedMessage(block: DirectMediaBlock): string {
 
 export class InputPlatformAnalysis {
   /**
-   * 直链媒体数据统一组装入口：接入 Entry 3 文本元数据、Entry 4 容器标签、
-   * Entry 5 三态默认封面与卡片颜色，另收显式 https 封面覆写（`cover`）。
+   * 直链媒体数据统一组装入口：接入文本元数据、容器标签、三态默认封面与卡片颜色，
+   * 另收显式 https 封面覆写（`cover`）与卡片专用预览图（`cardCover`）。
    * playbackUrl 进 url（可能带 #ext=.xxx），link 保留原始 URL。
    */
   public static buildDirectMediaData({
@@ -111,14 +126,12 @@ export class InputPlatformAnalysis {
     });
     const resolvedCover = cover?.trim() || DIRECT_MEDIA_DEFAULT_COVERS[kind];
     // 探测时长不可信时改用容器时长；两个都不可信按「未知」发 0，不截到上限
-    const probeDuration = probeResult.duration;
-    const containerDuration = containerTags?.duration;
-    const rawDuration = isTrustedDirectMediaDuration(probeDuration)
-      ? probeDuration
-      : isTrustedDirectMediaDuration(containerDuration)
-        ? containerDuration
-        : 0;
-    const duration = rawDuration > 0 ? Math.max(1, Math.round(rawDuration)) : 0;
+    const rawDuration = resolveTrustedDuration(
+      probeResult.duration,
+      containerTags?.duration,
+    );
+    const duration =
+      rawDuration !== undefined ? Math.max(1, Math.round(rawDuration)) : 0;
 
     const resolvedCardCover = cardCover?.trim() || undefined;
 
@@ -216,11 +229,10 @@ export class InputPlatformAnalysis {
       }
 
       // 6. 直链媒体探测与处理（支持扩展名及无扩展名探测，统一 8 秒共享预算）
-      const DIRECT_PROBE_BUDGET_MS = 8000;
-      const probeDeadline = Date.now() + DIRECT_PROBE_BUDGET_MS;
+      const probeDeadline = Date.now() + DEFAULT_MEDIA_PROBE_TIMEOUT_MS;
       const probeResult = await UrlExtractor.probeDirectMedia(
         resolvedUrl,
-        DIRECT_PROBE_BUDGET_MS,
+        DEFAULT_MEDIA_PROBE_TIMEOUT_MS,
       );
 
       if (probeResult.timedOut) {
@@ -228,7 +240,7 @@ export class InputPlatformAnalysis {
         return;
       }
 
-      // 房间里播不了（HLS / FLV 源站没开跨域、带扩展名的直链已失效）：不发卡片和 &1，
+      // 房间里播不了（HLS / FLV 源站没开跨域、带扩展名的直链已失效、明确不支持的媒体格式）：不发卡片和 &1，
       // 也不交还宿站（原文不进聊天），只提示点播者；每次 @ 都提示，不去重
       if (probeResult.blocked) {
         ShowMessage.show(directMediaBlockedMessage(probeResult.blocked));
@@ -287,13 +299,10 @@ export class InputPlatformAnalysis {
           );
           if (previewBudgetMs > 0) {
             try {
-              const previewDuration = isTrustedDirectMediaDuration(
+              const previewDuration = resolveTrustedDuration(
                 probeResult.duration,
-              )
-                ? probeResult.duration
-                : isTrustedDirectMediaDuration(containerTags?.duration)
-                  ? containerTags.duration
-                  : undefined;
+                containerTags?.duration,
+              );
               cardCover = await extractDirectMediaCardPreview({
                 url: resolvedUrl,
                 type: probeResult.type || "music",

@@ -25,6 +25,7 @@ const proxyModule = require("../../cloud/cors-anywhere/app.js") as {
   }) => Handler;
   isBlockedAddress: (ip: unknown) => boolean;
   DEFAULT_RANGE_FALLBACK_MAX_BYTES: number;
+  MAX_ALLOWED_MAX_BYTES: number;
 };
 
 // 13.2 部署时的 Expose-Headers；13.8 只允许在它后面多一个 X-Final-Url
@@ -389,6 +390,48 @@ describe("cloud/cors-anywhere/app.js", () => {
         return;
       }
 
+      if (u.pathname === "/empty") {
+        res.writeHead(200, {
+          "Content-Type": "text/plain",
+          "Content-Length": "0",
+        });
+        res.end();
+        return;
+      }
+
+      if (u.pathname === "/over-4mb") {
+        const over = Buffer.alloc(4 * 1024 * 1024 + 65536, 0x63);
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(over.length),
+        });
+        res.end(over);
+        return;
+      }
+
+      if (u.pathname === "/redirect-utf8") {
+        // 模拟部分上游直接在 Location 响应头里发送未转义 UTF-8 字节
+        const rawUtf8Location = Buffer.from(
+          "/utf8-hit/晴天.mp3",
+          "utf8",
+        ).toString("latin1");
+        res.writeHead(302, { Location: rawUtf8Location });
+        res.end();
+        return;
+      }
+
+      if (u.pathname === "/utf8-hit/%E6%99%B4%E5%A4%A9.mp3") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("utf8-ok");
+        return;
+      }
+
+      if (u.pathname === "/redirect-no-location") {
+        res.writeHead(302, { "Content-Type": "text/plain" });
+        res.end("no-location-body");
+        return;
+      }
+
       res.writeHead(404);
       res.end("not found");
     });
@@ -597,6 +640,49 @@ describe("cloud/cors-anywhere/app.js", () => {
     expect(res.headers["access-control-allow-origin"]).toBe("*");
   });
 
+  it("maxBytes=0 对非空响应立即截断为 0 字节并标记 X-Proxy-Truncated，空体不标记；超 4 MiB 钳制为 4 MiB", async () => {
+    // 1. maxBytes=0 遇已知 Content-Length > 0
+    const knownNonEmpty = await sendRequest(
+      localProxy,
+      proxyPath(`${baseA}/small`, "&maxBytes=0"),
+    );
+    expect(knownNonEmpty.status).toBe(200);
+    expect(knownNonEmpty.body.length).toBe(0);
+    expect(knownNonEmpty.headers["x-proxy-truncated"]).toBe("1");
+    expect(knownNonEmpty.headers["x-proxy-content-length"]).toBe("11");
+    expect(knownNonEmpty.headers["content-length"]).toBe("0");
+
+    // 2. maxBytes=0 遇无 Content-Length 持续流
+    const streamZero = await sendRequest(
+      localProxy,
+      proxyPath(`${baseA}/infinite-stream`, "&maxBytes=0"),
+    );
+    expect(streamZero.status).toBe(200);
+    expect(streamZero.body.length).toBe(0);
+    expect(streamZero.headers["x-proxy-truncated"]).toBe("1");
+
+    // 3. maxBytes=0 遇真实 0 字节响应：不标记截断
+    const trueEmpty = await sendRequest(
+      localProxy,
+      proxyPath(`${baseA}/empty`, "&maxBytes=0"),
+    );
+    expect(trueEmpty.status).toBe(200);
+    expect(trueEmpty.body.length).toBe(0);
+    expect(trueEmpty.headers["x-proxy-truncated"]).toBeUndefined();
+
+    // 4. maxBytes 超 4 MiB（MAX_ALLOWED_MAX_BYTES）：钳制为 4 MiB 并截断
+    const overCap = await sendRequest(
+      localProxy,
+      proxyPath(`${baseA}/over-4mb`, "&maxBytes=10000000"),
+    );
+    expect(overCap.status).toBe(200);
+    expect(overCap.body.length).toBe(proxyModule.MAX_ALLOWED_MAX_BYTES);
+    expect(overCap.headers["x-proxy-truncated"]).toBe("1");
+    expect(overCap.headers["x-proxy-content-length"]).toBe(
+      String(4 * 1024 * 1024 + 65536),
+    );
+  });
+
   it("缺少或非法 url 参数回 400；上游连接异常回 504", async () => {
     const missing = await sendRequest(localProxy, "/proxy");
     expect(missing.status).toBe(400);
@@ -772,6 +858,29 @@ describe("cloud/cors-anywhere/app.js", () => {
       expect(res.headers["x-final-url"]).toBe(`${baseA}/hit`);
       expect(Date.now() - startedAt).toBeLessThan(1000);
       await waitFor(() => abortedPaths.includes(path));
+    });
+
+    it("未转义 UTF-8 Location 还原后正确跟随；无 Location 的 302 不跟随也不回 502", async () => {
+      const utf8Res = await sendRequest(
+        localProxy,
+        proxyPath(`${baseA}/redirect-utf8`),
+      );
+      expect(utf8Res.status).toBe(200);
+      expect(utf8Res.body.toString("utf8")).toBe("utf8-ok");
+      expect(utf8Res.headers["x-final-url"]).toBe(
+        `${baseA}/utf8-hit/%E6%99%B4%E5%A4%A9.mp3`,
+      );
+
+      seen.length = 0;
+      const noLoc = await sendRequest(
+        localProxy,
+        proxyPath(`${baseA}/redirect-no-location`),
+      );
+      expect(noLoc.status).toBe(302);
+      expect(noLoc.body.toString("utf8")).toBe("no-location-body");
+      expect(noLoc.headers.location).toBeUndefined();
+      expect(noLoc.headers["x-final-url"]).toBe(`${baseA}/redirect-no-location`);
+      expect(seenPaths()).toEqual(["A/redirect-no-location"]);
     });
   });
 

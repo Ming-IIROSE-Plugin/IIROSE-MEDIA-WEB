@@ -399,7 +399,27 @@ describe("extractAudioCoverPreview", () => {
     expect(broken).toBeUndefined();
     expect(revokeUrlSpy).toHaveBeenCalledWith("blob:https://iirose.com/cover-1");
 
-    // 2. 超时挂起
+    // 2. 宽高为 0（onload 但 naturalWidth/Height 均为 0）
+    class ZeroImage {
+      naturalWidth = 0;
+      naturalHeight = 0;
+      width = 0;
+      height = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(v: string) {
+        if (v) queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("Image", ZeroImage);
+    const zero = await extractAudioCoverPreview({
+      data: new Uint8Array([1, 2, 3]),
+      mimeType: "image/jpeg",
+    });
+    expect(zero).toBeUndefined();
+    expect(revokeUrlSpy).toHaveBeenCalledWith("blob:https://iirose.com/cover-2");
+
+    // 3. 超时挂起
     class HangImage {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
@@ -412,18 +432,64 @@ describe("extractAudioCoverPreview", () => {
     );
     await vi.advanceTimersByTimeAsync(500);
     expect(await pending).toBeUndefined();
-    expect(revokeUrlSpy).toHaveBeenCalledWith("blob:https://iirose.com/cover-2");
+    expect(revokeUrlSpy).toHaveBeenCalledWith("blob:https://iirose.com/cover-3");
+  });
+
+  it("外部 AbortSignal 中止音频封面解码时立即返回 undefined、清空 src 并释放 ObjectURL", async () => {
+    setupFakeCanvas(() => makeWebpOfLength(1024));
+    const createUrlSpy = vi.fn(() => "blob:https://iirose.com/cover-abort");
+    const revokeUrlSpy = vi.fn();
+    stubBlobUrls(createUrlSpy, revokeUrlSpy);
+
+    const imgSrcHistory: string[] = [];
+    class HangImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      get src() {
+        return this._src;
+      }
+      set src(v: string) {
+        this._src = v;
+        imgSrcHistory.push(v);
+      }
+    }
+    vi.stubGlobal("Image", HangImage);
+
+    // 预中止信号：零 ObjectURL
+    expect(
+      await extractAudioCoverPreview(
+        { data: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg" },
+        { signal: AbortSignal.abort() },
+      ),
+    ).toBeUndefined();
+    expect(createUrlSpy).not.toHaveBeenCalled();
+
+    // 加载中途外部 abort：立即结束并释放资源
+    const controller = new AbortController();
+    const pending = extractAudioCoverPreview(
+      { data: new Uint8Array([1, 2, 3]), mimeType: "image/jpeg" },
+      { signal: controller.signal },
+    );
+    controller.abort();
+    expect(await pending).toBeUndefined();
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    expect(revokeUrlSpy).toHaveBeenCalledWith("blob:https://iirose.com/cover-abort");
+    expect(imgSrcHistory).toEqual(["blob:https://iirose.com/cover-abort", ""]);
   });
 });
 
 describe("computeVideoSeekTime", () => {
-  it("点播按 min(2, d*0.1)（d<=0.2 取 d/2）；直播、未知或无限时长返回 undefined", () => {
+  it("点播按 min(2, d*0.1)（d<=0.2 取 d/2，且受 videoDuration 钳制）；直播、未知或无限时长返回 undefined", () => {
     expect(computeVideoSeekTime(false, 120, 120)).toBe(2);
     expect(computeVideoSeekTime(false, 10, 10)).toBe(1);
     expect(computeVideoSeekTime(false, 0, 15)).toBe(1.5);
     expect(computeVideoSeekTime(false, 0.2, 0.2)).toBeCloseTo(0.1);
     expect(computeVideoSeekTime(false, 0.1, 0.1)).toBeCloseTo(0.05);
     expect(computeVideoSeekTime(false, 120, 1)).toBeCloseTo(0.1);
+    // probeDuration 算出的 target >= videoDuration 且 videoDuration <= 0.2：按 videoDuration / 2 钳制
+    expect(computeVideoSeekTime(false, 10, 0.16)).toBeCloseTo(0.08);
+    expect(computeVideoSeekTime(false, 10, 0.2)).toBeCloseTo(0.1);
     expect(computeVideoSeekTime(true, 21600, Infinity)).toBeUndefined();
     expect(computeVideoSeekTime(false, 0, Infinity)).toBeUndefined();
     expect(computeVideoSeekTime(false, 0, NaN)).toBeUndefined();
@@ -822,6 +888,138 @@ describe("extractVideoFramePreview（原生 <video> 与宿站 Hls）", () => {
     expect((window as any).Probe.init.hls).toBeUndefined();
     expect(noopInit).toHaveBeenCalledTimes(2);
   });
+
+  it("外部 abort 清理原生 video 与 HLS、currentTime 抛错回退当前帧、Hls.isSupported()===false 直接跳过", async () => {
+    // 1. 原生 <video> 外部 abort：立即结束并按序清理
+    {
+      const fakeVideo = new FakeVideoElement();
+      const env = setupFakeCanvas(() => makeWebpOfLength(2000));
+      env.spy.mockImplementation(((tag: string, opts?: ElementCreationOptions) => {
+        if (tag === "canvas") return env.makeFakeCanvas() as unknown as HTMLCanvasElement;
+        if (tag === "video") return fakeVideo as unknown as HTMLVideoElement;
+        return env.origCreateElement(tag, opts);
+      }) as typeof document.createElement);
+
+      const controller = new AbortController();
+      const pending = extractVideoFramePreview("https://cdn.example.com/slow.mp4", {
+        format: "mp4",
+        duration: 60,
+        signal: controller.signal,
+      });
+      controller.abort();
+      expect(await pending).toBeUndefined();
+      expect(fakeVideo.callOrder).toEqual([
+        "video.pause",
+        "video.removeAttribute:src",
+        "video.load",
+      ]);
+    }
+
+    // 2. HLS 外部 abort：先销毁 Hls 再清理 video
+    {
+      vi.restoreAllMocks();
+      const fakeVideo = new FakeVideoElement();
+      const env = setupFakeCanvas(() => makeWebpOfLength(2000));
+      env.spy.mockImplementation(((tag: string, opts?: ElementCreationOptions) => {
+        if (tag === "canvas") return env.makeFakeCanvas() as unknown as HTMLCanvasElement;
+        if (tag === "video") return fakeVideo as unknown as HTMLVideoElement;
+        return env.origCreateElement(tag, opts);
+      }) as typeof document.createElement);
+
+      class AbortHls {
+        static Events = { ERROR: "hlsError" };
+        static isSupported = vi.fn(() => true);
+        on = vi.fn();
+        off = vi.fn();
+        attachMedia = vi.fn();
+        loadSource = vi.fn();
+        stopLoad = vi.fn(() => fakeVideo.callOrder.push("hls.stopLoad"));
+        detachMedia = vi.fn(() => fakeVideo.callOrder.push("hls.detachMedia"));
+        destroy = vi.fn(() => fakeVideo.callOrder.push("hls.destroy"));
+      }
+      (window as any).Hls = AbortHls;
+
+      const controller = new AbortController();
+      const pending = extractVideoFramePreview("https://cdn.example.com/live.m3u8", {
+        format: "m3u8",
+        isLive: true,
+        signal: controller.signal,
+      });
+      controller.abort();
+      expect(await pending).toBeUndefined();
+      expect(fakeVideo.callOrder).toEqual([
+        "hls.stopLoad",
+        "hls.detachMedia",
+        "hls.destroy",
+        "video.pause",
+        "video.removeAttribute:src",
+        "video.load",
+      ]);
+    }
+
+    // 3. video.currentTime 赋值抛错：回退直接抓帧（loadeddata 时 readyState>=2 正常导出）
+    {
+      vi.restoreAllMocks();
+      const fakeVideo = new FakeVideoElement();
+      const env = setupFakeCanvas(() => makeWebpOfLength(2200));
+      env.spy.mockImplementation(((tag: string, opts?: ElementCreationOptions) => {
+        if (tag === "canvas") return env.makeFakeCanvas() as unknown as HTMLCanvasElement;
+        if (tag === "video") return fakeVideo as unknown as HTMLVideoElement;
+        return env.origCreateElement(tag, opts);
+      }) as typeof document.createElement);
+
+      fakeVideo.onSeekSet = () => {
+        throw new Error("InvalidStateError: cannot seek");
+      };
+      fakeVideo.onSrcSet = () => {
+        queueMicrotask(() => {
+          fakeVideo.duration = 60;
+          fakeVideo.videoWidth = 640;
+          fakeVideo.videoHeight = 360;
+          fakeVideo.readyState = 1;
+          fakeVideo.emit("loadedmetadata");
+          // seek 失败后，后续 loadeddata 不再被 waitingForSeek 阻塞
+          fakeVideo.readyState = 2;
+          fakeVideo.emit("loadeddata");
+        });
+      };
+
+      const preview = await extractVideoFramePreview(
+        "https://cdn.example.com/unseekable.mp4",
+        { format: "mp4", duration: 60 },
+      );
+      expect(preview).toBe(makeWebpOfLength(2200));
+      expect(fakeVideo.callOrder).toEqual([
+        "video.pause",
+        "video.removeAttribute:src",
+        "video.load",
+      ]);
+    }
+
+    // 4. Hls.isSupported() === false：返回 undefined，不实例化 Hls 也不建 video
+    {
+      vi.restoreAllMocks();
+      const ctorSpy = vi.fn();
+      class UnsupportedHls {
+        static isSupported = vi.fn(() => false);
+        constructor() {
+          ctorSpy();
+        }
+      }
+      (window as any).Hls = UnsupportedHls;
+      const createSpy = vi.spyOn(document, "createElement");
+
+      expect(
+        await extractVideoFramePreview("https://cdn.example.com/stream.m3u8", {
+          format: "m3u8",
+          isLive: true,
+        }),
+      ).toBeUndefined();
+      expect(UnsupportedHls.isSupported).toHaveBeenCalledOnce();
+      expect(ctorSpy).not.toHaveBeenCalled();
+      expect(createSpy).not.toHaveBeenCalledWith("video");
+    }
+  });
 });
 
 describe("extractDirectMediaCardPreview 统一入口", () => {
@@ -854,5 +1052,27 @@ describe("extractDirectMediaCardPreview 统一入口", () => {
         timeoutMs: 0,
       }),
     ).toBeUndefined();
+  });
+
+  it("OGG / WAV 不走音频内嵌封面解码（即使传入 embeddedCover 也跳过）", async () => {
+    setupFakeCanvas(() => makeWebpOfLength(1024));
+    const createUrlSpy = vi.fn(() => "blob:unused");
+    stubBlobUrls(createUrlSpy, vi.fn(() => {}));
+
+    for (const fmt of ["ogg", "wav"] as const) {
+      expect(
+        await extractDirectMediaCardPreview({
+          url: `https://cdn.example.com/track.${fmt}`,
+          type: "music",
+          format: fmt,
+          embeddedCover: {
+            data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+            mimeType: "image/jpeg",
+          },
+        }),
+        fmt,
+      ).toBeUndefined();
+    }
+    expect(createUrlSpy).not.toHaveBeenCalled();
   });
 });

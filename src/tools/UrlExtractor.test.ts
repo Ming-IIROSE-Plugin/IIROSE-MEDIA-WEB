@@ -685,6 +685,45 @@ describe("UrlExtractor", () => {
       expect(missing.isMedia).toBe(false);
       expect(missing.blocked).toBeUndefined();
     });
+
+    it("拒 HEAD（405）降级 Range GET 命中不支持 MIME（WMV/RMVB/AMR/APE/DSF/MIDI）直接标出 blocked", async () => {
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        ["video/x-ms-wmv", "WMV"],
+        ["application/vnd.rn-realmedia", "RMVB"],
+        ["audio/amr", "AMR"],
+        ["audio/x-ape", "APE"],
+        ["audio/x-dsf", "DSF"],
+        ["audio/midi", "MIDI"],
+      ];
+
+      for (const [mime, expectedFormat] of cases) {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(mockResponse(405))
+          .mockResolvedValueOnce(
+            mockResponse(206, {
+              "content-type": `${mime}; charset=binary`,
+              "content-range": "bytes 0-0/1024",
+            }),
+          );
+        vi.stubGlobal("fetch", fetchMock);
+
+        const res = await UrlExtractor.probeDirectMedia(
+          `https://cdn.example.com/noext/${expectedFormat.toLowerCase()}`,
+        );
+        expect(res, mime).toEqual({
+          isMedia: false,
+          contentType: mime,
+          blocked: { reason: "unsupported", format: expectedFormat },
+        });
+        expect(fetchMock, mime).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[0][1].method, mime).toBe("HEAD");
+        expect(fetchMock.mock.calls[1][1].method, mime).toBe("GET");
+        expect(fetchMock.mock.calls[1][1].headers, mime).toEqual({
+          Range: "bytes=0-0",
+        });
+      }
+    });
   });
 });
 

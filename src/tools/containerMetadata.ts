@@ -4,8 +4,12 @@ import type {
 } from "./directMediaMetadata";
 import {
   buildCorsProxyUrl,
+  createTimeoutSignal,
   DEFAULT_MEDIA_PROBE_TIMEOUT_MS,
   getEffectiveCorsProxy,
+  isAbortLikeError,
+  parseHttpUrl,
+  parsePositiveInt,
 } from "./parseMediaMetaData";
 import type { DirectMediaFormat } from "./UrlExtractor";
 
@@ -23,10 +27,10 @@ export interface ContainerProbeOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   corsProxy?: string;
-  /** 是否提取内嵌封面字节（APIC / covr / PICTURE），默认 false，供 Entry 7 复用 */
+  /** 是否提取内嵌封面字节（APIC / covr / PICTURE），默认 false，供卡片封面预览复用 */
   includeCover?: boolean;
   /**
-   * 头读（直连或经代理）拿到 404 / 410 时回调，把状态码交给调用方判失效（Entry 9）。
+   * 头读（直连或经代理）拿到 404 / 410 时回调，把状态码交给调用方判失效。
    * 续读、尾读不回调：它们在头读拿到 2xx 之后才发，请求的可能是跳转后的一次性地址。
    */
   onGone?: (status: 404 | 410) => void;
@@ -645,7 +649,6 @@ function parseId3v2At(
   const body =
     majorVersion < 4 && (flags & 0x80) !== 0 ? removeUnsync(rawBody) : rawBody;
   const bodyLen = body.byteLength;
-  const tagTruncated = startOffset + 10 + tagSize > bytes.length;
 
   let pos = 0;
 
@@ -722,7 +725,7 @@ function parseId3v2At(
     }
 
     // 封面帧被截断时绝不输出半截坏图
-    if (isPic && (isFrameTruncated || (tagTruncated && availEnd === bodyLen && frameDataEnd > bodyLen))) {
+    if (isPic && isFrameTruncated) {
       break;
     }
 
@@ -1003,25 +1006,36 @@ export function parseId3v1(
   return out;
 }
 
-export function parseMp3Metadata(
+function parseLeadingId3v2Stack(
   bytes: Uint8Array,
-  options: ContainerParseOptions = {},
-): DirectMediaContainerTags | undefined {
-  const includeCover = Boolean(options.includeCover);
+  includeCover: boolean,
+): { tags: DirectMediaContainerTags; endOffset: number } {
   const tags: DirectMediaContainerTags = {};
-  let audioStart = 0;
+  let endOffset = 0;
 
-  // 支持连续前置 ID3v2 标签（极少数文件叠了两层）
+  // 支持连续前置 ID3v2 标签（极少数文件叠了多层）
   for (let i = 0; i < MAX_ID3_STACK; i++) {
-    const id3 = parseId3v2At(bytes, audioStart, includeCover);
+    const id3 = parseId3v2At(bytes, endOffset, includeCover);
     if (!id3) break;
     if (!tags.title && id3.tags.title) tags.title = id3.tags.title;
     if (!tags.artist && id3.tags.artist) tags.artist = id3.tags.artist;
     if (!tags.album && id3.tags.album) tags.album = id3.tags.album;
     if (!tags.cover && id3.tags.cover) tags.cover = id3.tags.cover;
-    audioStart += id3.tagTotalBytes;
-    if (audioStart >= bytes.length) break;
+    endOffset += id3.tagTotalBytes;
+    if (endOffset >= bytes.length) break;
   }
+
+  return { tags, endOffset };
+}
+
+export function parseMp3Metadata(
+  bytes: Uint8Array,
+  options: ContainerParseOptions = {},
+): DirectMediaContainerTags | undefined {
+  const { tags, endOffset: audioStart } = parseLeadingId3v2Stack(
+    bytes,
+    Boolean(options.includeCover),
+  );
 
   const mpeg = parseMpegAudioInfo(bytes, audioStart, options.totalSize);
   if (mpeg.bitRate) tags.bitRate = mpeg.bitRate;
@@ -1803,22 +1817,12 @@ export function parseFlacMetadata(
   options: ContainerParseOptions = {},
 ): DirectMediaContainerTags | undefined {
   const includeCover = Boolean(options.includeCover);
-  let pos = 0;
-  const id3Fallback: DirectMediaContainerTags = {};
-
   // 允许前置 ID3v2 标签，先安全跳过并保留低优先级兜底标签
-  for (let i = 0; i < MAX_ID3_STACK; i++) {
-    const id3 = parseId3v2At(bytes, pos, includeCover);
-    if (!id3) break;
-    if (!id3Fallback.title && id3.tags.title) id3Fallback.title = id3.tags.title;
-    if (!id3Fallback.artist && id3.tags.artist) {
-      id3Fallback.artist = id3.tags.artist;
-    }
-    if (!id3Fallback.album && id3.tags.album) id3Fallback.album = id3.tags.album;
-    if (!id3Fallback.cover && id3.tags.cover) id3Fallback.cover = id3.tags.cover;
-    pos += id3.tagTotalBytes;
-    if (pos >= bytes.length) break;
-  }
+  const { tags: id3Fallback, endOffset } = parseLeadingId3v2Stack(
+    bytes,
+    includeCover,
+  );
+  let pos = endOffset;
 
   if (
     pos + 4 > bytes.length ||
@@ -2091,14 +2095,6 @@ interface RangeFetchResult {
   finalUrl?: string;
 }
 
-function parsePositiveInt(raw: string | null | undefined): number | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const n = Number(trimmed);
-  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
-}
-
 function parseNonNegativeInt(raw: string | null | undefined): number | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
@@ -2118,12 +2114,6 @@ function parseContentRangeHeader(
   if (start === undefined || end === undefined || end < start) return undefined;
   const total = match[3] === "*" ? undefined : parsePositiveInt(match[3]);
   return { start, end, total };
-}
-
-function isAbortLikeError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const name = (error as { name?: string }).name;
-  return name === "AbortError" || name === "TimeoutError";
 }
 
 async function readResponseCapped(
@@ -2366,17 +2356,9 @@ async function fetchSingleRange(params: {
     }
 
     // 最终地址：直连是浏览器跟随跳转后的 res.url，代理是它回的 X-Final-Url；不是 http(s) 就当没有
-    const finalSource =
-      transport === "proxy" ? res.headers?.get?.("x-final-url") : res.url;
-    let finalUrl: string | undefined;
-    try {
-      const parsed = finalSource ? new URL(finalSource) : undefined;
-      if (parsed?.protocol === "http:" || parsed?.protocol === "https:") {
-        finalUrl = parsed.href;
-      }
-    } catch {
-      // 不是合法地址：续读、尾读仍用原地址
-    }
+    const finalUrl = parseHttpUrl(
+      transport === "proxy" ? res.headers?.get?.("x-final-url") : res.url,
+    );
 
     return {
       result: {
@@ -2427,17 +2409,14 @@ export async function probeContainerMetadata(
   const corsProxy = options.corsProxy ?? getEffectiveCorsProxy();
   const includeCover = Boolean(options.includeCover);
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
-  options.signal?.addEventListener("abort", onExternalAbort, { once: true });
+  const { signal, cleanup } = createTimeoutSignal(timeoutMs, options.signal);
 
   try {
     const head = await fetchSingleRange({
       url,
       rangeHeader: `bytes=0-${CONTAINER_HEAD_MAX_BYTES - 1}`,
       maxBytes: CONTAINER_HEAD_MAX_BYTES,
-      signal: controller.signal,
+      signal,
       corsProxy,
       requirePartial: false,
       hintContentLength: options.contentLength,
@@ -2445,7 +2424,7 @@ export async function probeContainerMetadata(
       onGone: options.onGone,
     });
 
-    if (!head || controller.signal.aborted) {
+    if (!head || signal.aborted) {
       return undefined;
     }
 
@@ -2472,7 +2451,7 @@ export async function probeContainerMetadata(
         (!tags.title || !tags.artist) &&
         head.supportsRange &&
         fileExceedsHead &&
-        !controller.signal.aborted
+        !signal.aborted
       ) {
         const tailRangeHeader =
           head.totalSize !== undefined
@@ -2482,7 +2461,7 @@ export async function probeContainerMetadata(
           url: head.finalUrl ?? url,
           rangeHeader: tailRangeHeader,
           maxBytes: ID3V1_TAIL_BYTES,
-          signal: controller.signal,
+          signal,
           corsProxy,
           requirePartial: true,
           preferredTransport: head.transport,
@@ -2519,7 +2498,7 @@ export async function probeContainerMetadata(
         headScan.moovEnd > head.bytes.byteLength &&
         head.supportsRange &&
         !head.isCompleteFile &&
-        !controller.signal.aborted
+        !signal.aborted
       ) {
         const remain = headScan.moovEnd - head.bytes.byteLength;
         if (remain > 0 && remain <= CONTAINER_TAIL_MAX_BYTES) {
@@ -2527,7 +2506,7 @@ export async function probeContainerMetadata(
             url: head.finalUrl ?? url,
             rangeHeader: `bytes=${head.bytes.byteLength}-${headScan.moovEnd - 1}`,
             maxBytes: remain,
-            signal: controller.signal,
+            signal,
             corsProxy,
             requirePartial: true,
             preferredTransport: head.transport,
@@ -2544,7 +2523,7 @@ export async function probeContainerMetadata(
           }
         } else if (
           remain > CONTAINER_TAIL_MAX_BYTES &&
-          // 仅因缺封面绝不单独补读超大 moov 尾段（Entry 7 零额外请求红线）
+          // 仅因缺封面绝不单独补读超大 moov 尾段（不为封面多发请求）
           (!tags.title || !tags.artist)
         ) {
           const tailEnd =
@@ -2561,7 +2540,7 @@ export async function probeContainerMetadata(
               url: head.finalUrl ?? url,
               rangeHeader: `bytes=${tailStart}-${tailEnd - 1}`,
               maxBytes: Math.min(tailMaxBytes, CONTAINER_TAIL_MAX_BYTES),
-              signal: controller.signal,
+              signal,
               corsProxy,
               requirePartial: true,
               preferredTransport: head.transport,
@@ -2583,7 +2562,7 @@ export async function probeContainerMetadata(
         !headScan.moovFound &&
         head.supportsRange &&
         !head.isCompleteFile &&
-        !controller.signal.aborted
+        !signal.aborted
       ) {
         const totalSize = head.totalSize;
         let tailRangeHeader: string | undefined;
@@ -2621,7 +2600,7 @@ export async function probeContainerMetadata(
             url: head.finalUrl ?? url,
             rangeHeader: tailRangeHeader,
             maxBytes: Math.min(tailMaxBytes, CONTAINER_TAIL_MAX_BYTES),
-            signal: controller.signal,
+            signal,
             corsProxy,
             requirePartial: true,
             preferredTransport: head.transport,
@@ -2660,7 +2639,6 @@ export async function probeContainerMetadata(
   } catch {
     return undefined;
   } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener("abort", onExternalAbort);
+    cleanup();
   }
 }
