@@ -82,6 +82,9 @@ context:
 
 - 2026-12-06：完成 `MediaData.cardCover` 双封面隔离、`containerMetadata` 零额外尾读、`directMediaPreview.ts` 音频内嵌封面 / 跨域视频与 HLS 抽帧及 240→96px WebP `<= 10240` 字符阶梯压缩，并在 `InputPlatformAnalysis.ts` 接入 3s/8s 共享预算与 `runSingleAnnounce` 外提取。
 - 2026-12-06：Quick 审查检出 `resolveHostHls` 先置位 `Probe.init.hls = 1` 的失败污染风险，已改为先调 `window.Init.hls()` 成功挂载 `window.Hls` 后再置位并补测。复验定向单测 4 文件 114/114、全量 `npm test` 103 文件 1,954/1,954 全绿、`npm run build` 退出码 0（`dist/bundle.js` 538.49 kB / gzip 163.47 kB）。
+- 2026-12-06：推送 `2ce971d9` 后 CI（`47683220473`：`build` / `deploy-bundle` / `deploy-sync`）全绿上线；在 `Forestia`（`5b7ab839ad055`、Chrome、`announceMode: "card"`）逐一实测 AC 全部 7 类直链并执行整页重载 `page.reload()`：
+  - MP3（ID3v2.3 `APIC`，`108 ms`）、M4A（`covr`，`105 ms`）、FLAC（`PICTURE`，`105 ms`）卡片均为 `240×240` `data:image/webp`（`10,039` 字符 `≤ 10,240`）；跨域 MP4（`306 ms`、`2,539` 字符）与跨域 HLS VOD（`208 ms`、`5,891` 字符，且从未加载状态自动调用宿站 `Init.hls()` 并置位 `Probe.init.hls = 1`）卡片均为 `240×240` `data:image/webp`；无跨域 MP4（`113 ms`）与无封面 MP3（`106 ms`）均静默回退默认 HTTPS 封面（`1024×1024`）。
+  - 所有 7 条均先发卡片再发 `&1`，`&1.c`、`#shareMediaAvatar img`、`RoomDeck`（`[data-imw-deck="room"] img`）与房间歌单（`socket.send("%")` 返回 `~`）全为对应默认 HTTPS 封面、零 `data:` 零破图；`page.reload()` 后全部 7 张卡片 `img.bgImg` 均 `complete && naturalWidth > 0`；全程零插件错误提示；结束经 `cut all` 清空队列（`isShareMediaPlaying() === false`）并退回大厅 `5ce6a4b520a90`。
 
 ## Plan Change Log
 
