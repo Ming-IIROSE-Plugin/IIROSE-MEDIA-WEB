@@ -70,7 +70,7 @@ context:
 - [x] `src/tools/UrlExtractor.test.ts` -- 片段/opus/已带 #ext 矩阵单测 + GM timeout/整体兜底/href 拒绝用例 -- 误伤修复证据
 - [x] `src/input-behavior-module/InputPlatformAnalysis.test.ts` -- 两条 e2e（带片段 m3u8、无后缀 opus MIME 的 `#ext` 与 `&1.s` 断言） -- 端到端
 - [x] `AGENTS.md` 与矩阵 §5.3.4 -- 一行事实同步 -- 文档
-- [ ] 真站回归 -- `@` 带片段直链与短链正常点播（输入有界、报文 `#ext` 正确） -- 上线验证
+- [x] 真站回归 -- `@` 带片段直链与短链正常点播（输入有界、报文 `#ext` 正确） -- 上线验证
 
 **Acceptance Criteria:**
 
@@ -85,6 +85,8 @@ context:
 
 <!-- Agent-owned. Append-only during implementation. -->
 
+- 主会话（2026-12-07）：quick 审查 4 条（3 low / 1 false）全部处置——守卫锚定 `/#ext=\.[a-z0-9]+$/i`、`inferAudioFormat` 基类型先行（仅 `audio/ogg` 家族看 codecs 认 opus）、Analysis 级挂起短链 e2e（真实拦截入口 + 假时钟推进 16s，`await` 丢失立即红）；prettier 一条证伪（验证命令实际通过）。实现子代理逐一突变验证：每条新测试只红对应回归。
+- 主会话（2026-12-07）：真站回归（Forestia、Chrome 155、注入一次）全过——① mux VOD m3u8 带 `#t=30` 片段：卡片+`&1` 正常发出，`s` 为 `s://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8`（片段已剥离、无 `#t=30`）、`o` 保留原始 URL 含片段、宿站 hls.js 真实起播（`isShareMediaPlaying` true、currentTime 21s）、输入清空；② 真实短链 `b23.tv/wHdK6aI`（302→B 站视频）：经代理解析（`X-Final-Url`）后卡片+`&1` 正常点播、输入清空；结束 `cut all` 清场。无后缀+片段与 GM 僵死矩阵行为由单测/e2e 钉住（mux 无后缀别名已 404，无公网载体）。证据脚本 `/tmp/iirose-143-live/regress.mjs`。
 - 实现者：`resolveShortUrl` 拆出 `resolveShortUrlSteps` 承载原三级链，外层 16 秒整体兜底；`inferAudioFormat` 改喂完整 content-type（旧管道在 HEAD 层已剥 codecs，冻结 AC 的 `audio/ogg; codecs=opus` 输入推不出 opus）——该补齐经 quick 审查裁定需限域（见 Triage）。反向验证：还原基线跑新测试 10/11 红，证明钉住了修复。
 
 ## Plan Change Log
