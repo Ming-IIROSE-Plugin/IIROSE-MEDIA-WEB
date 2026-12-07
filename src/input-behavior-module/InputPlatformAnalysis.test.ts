@@ -2325,6 +2325,130 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
     });
   });
 
+  describe("14.3 误伤修复：# 片段剥离与无后缀 opus 尾缀", () => {
+    it("无后缀 m3u8 带 #t=30 片段：playbackUrl 剥片段补 #ext=.m3u8，&1 的 s/o 各司其职（o 保留原始 URL）", async () => {
+      const url = "https://cdn.example.com/live/concert#t=30";
+      // HEAD 判型（无后缀走代理 HEAD）与列表直读都按带片段的原始地址请求
+      net.proxy(url, {
+        status: 200,
+        headers: { "content-type": "application/vnd.apple.mpegurl" },
+      });
+      net.direct(url, { status: 200, body: VOD });
+
+      const { card, event } = expectSent(await at(url));
+      expect(net.requests).toEqual([
+        { route: "proxy", target: url, method: "HEAD" },
+        { route: "direct", target: url, method: "GET" },
+      ]);
+      expect(card.m).toBe(
+        `m__4=1>concert>example.com · HLS>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>2分钟 6秒`,
+      );
+      expect(event).toMatchObject({
+        n: "concert",
+        r: "example.com · HLS",
+        d: 126,
+        s: "s://cdn.example.com/live/concert#ext=.m3u8",
+        o: "s://cdn.example.com/live/concert#t=30",
+      });
+    });
+
+    it("无后缀 opus MIME（audio/ogg; codecs=opus）：补 #ext=.ogg 而不是误贴 .mp3", async () => {
+      const url = "https://cdn.example.com/audio/voice";
+      net.proxy(url, {
+        status: 200,
+        headers: { "content-type": "audio/ogg; codecs=opus" },
+      });
+      media.durations.set(url, 185);
+      // 容器头读（ogg family）直连 404：无扩展名不判失效，照常发出
+      net.direct(url, { status: 404 });
+
+      const { card, event } = expectSent(await at(url));
+      expect(net.requests).toEqual([
+        { route: "proxy", target: url, method: "HEAD" },
+        {
+          route: "direct",
+          target: url,
+          method: "GET",
+          range: HEAD_RANGE,
+        },
+      ]);
+      expect(card.m).toBe(
+        `m__4=0>voice>example.com · OPUS>${AUDIO_COVER}>${AUDIO_COLOR}>320`,
+      );
+      expect(event).toMatchObject({
+        n: "voice",
+        r: "example.com · OPUS",
+        d: 185,
+        s: "s://cdn.example.com/audio/voice#ext=.ogg",
+        o: "s://cdn.example.com/audio/voice",
+      });
+    });
+  });
+
+  describe("14.3 短链解析挂起：Analysis 装配层不丢 await（AC4）", () => {
+    afterEach(() => {
+      delete (window as any).moveinput;
+    });
+
+    it("GM 短链请求连接僵死：拦截即同步清空输入，~16 秒整体兜底后才进入探测管线，期间零发送零泄露", async () => {
+      vi.useFakeTimers();
+      const shortUrl = "https://163cn.tv/stuck789";
+      // GM 任何回调都不触发（缺失 timeout 字段时的原缺陷形态）；代理解析若被触达也挂起
+      vi.stubGlobal(
+        "GM_xmlhttpRequest",
+        vi.fn(() => {}),
+      );
+      net.proxy(shortUrl, (req) =>
+        req.method === "HEAD"
+          ? // 兜底返回原 URL 后的探测 HEAD：非媒体页面，照旧交还宿站
+            {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }
+          : "hang",
+      );
+
+      // 走真实拦截入口（moveinputDo 代理）：同步清空输入框、同步返回 false，Analysis 真链路挂起
+      const valSpy = vi.fn();
+      (window as any).moveinput = { val: valSpy };
+      const originalMethod = vi.fn();
+      const ret = Input_Behavior_Module.changedOriginalMoveInputDo(
+        originalMethod,
+        vi.fn(),
+        vi.fn(async () => {}),
+        `@${shortUrl}`,
+        1,
+      );
+
+      expect(ret).toBe(false);
+      expect(valSpy).toHaveBeenCalledExactlyOnceWith("");
+      expect(originalMethod).not.toHaveBeenCalled();
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(net.requests).toEqual([]);
+
+      // 整体兜底到点前：Analysis 一直挂起，不发点播、不交还宿站（无泄露）
+      await vi.advanceTimersByTimeAsync(15999);
+      expect(originalMethod).not.toHaveBeenCalled();
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(sendMessageSpy).not.toHaveBeenCalled();
+      expect(net.requests).toEqual([]);
+
+      // ~16 秒整体兜底返回原 URL，探测管线照常发出 HEAD
+      await vi.advanceTimersByTimeAsync(1);
+      expect(net.requests).toEqual([
+        { route: "proxy", target: shortUrl, method: "HEAD" },
+      ]);
+      expect(net.unexpected).toEqual([]);
+
+      // 探测判为非媒体：原文交还宿站（正常透传，不是泄露），全程零点播、零提示
+      expect(originalMethod).toHaveBeenCalledExactlyOnceWith(`@${shortUrl}`, 1);
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(sendMessageSpy).not.toHaveBeenCalled();
+      expect(showSpy).not.toHaveBeenCalled();
+      expect(alertMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("明确不支持的媒体格式 → 直接拦下提示、不发消息也不交还宿站", () => {
     it("显式不支持扩展名（.mpd / .wma / .wmv / .avi / .rmvb / .midi）：零网络请求直接提示", async () => {
       for (const [ext, label] of [

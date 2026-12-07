@@ -97,6 +97,7 @@ describe("UrlExtractor", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   describe("extract 自然标题与结构化标题提取", () => {
@@ -384,6 +385,95 @@ describe("UrlExtractor", () => {
         ).resolves.toBe("https://music.163.com/song?id=1&userid=2");
       }
     });
+
+    it("GM 短链请求必须带 timeout 字段（只注册 ontimeout 不设 timeout 时，连接僵死永不回调）", async () => {
+      const gmMock = vi.fn((opts: any) => {
+        opts.onload({
+          finalUrl: "https://www.bilibili.com/video/BV1GJ411x7h7",
+        });
+      });
+      vi.stubGlobal("GM_xmlhttpRequest", gmMock);
+
+      await expect(
+        UrlExtractor.resolveShortUrl("https://b23.tv/abc123"),
+      ).resolves.toBe("https://www.bilibili.com/video/BV1GJ411x7h7");
+      expect(gmMock).toHaveBeenCalledOnce();
+      expect(gmMock.mock.calls[0][0].timeout).toBe(5000);
+    });
+
+    it("GM 触发 ontimeout（timeout 字段生效）后落 b23.wtf / 代理兜底，不再依赖缺失的超时", async () => {
+      const gmMock = vi.fn((opts: any) => {
+        opts.ontimeout();
+      });
+      vi.stubGlobal("GM_xmlhttpRequest", gmMock);
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("b23.wtf down"))
+        .mockResolvedValueOnce(
+          mockResponse(200, {
+            "X-Final-Url": "https://www.bilibili.com/video/BV1GJ411x7h7",
+          }),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        UrlExtractor.resolveShortUrl("https://b23.tv/timeout123"),
+      ).resolves.toBe("https://www.bilibili.com/video/BV1GJ411x7h7");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[0][0])).toBe(
+        "https://b23.wtf/timeout123",
+      );
+    });
+
+    it("整链全僵死（GM、b23.wtf、代理都无响应）：~16 秒整体兜底返回原 URL，不再无限挂起", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "GM_xmlhttpRequest",
+        vi.fn(() => {}),
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>(() => {})),
+      );
+
+      const pending = UrlExtractor.resolveShortUrl("https://b23.tv/stuck456");
+      let settled: string | undefined;
+      pending.then((value) => {
+        settled = value;
+      });
+
+      await vi.advanceTimersByTimeAsync(15999);
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBe("https://b23.tv/stuck456");
+    });
+
+    it("旧代理 <a href> 兼容回退必须过 parseHttpUrl 校验：非 http(s) href 拒绝，落 res.url / 原 URL", async () => {
+      // 页面首链接是 javascript:：拒绝该链接，无 res.url 时落回原 URL（不再原样返回劫持链接）
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            mockResponse(200, {}, '<a href="javascript:alert(1)">被劫持</a>'),
+          ),
+      );
+      await expect(
+        UrlExtractor.resolveShortUrl("https://163cn.tv/hijack1"),
+      ).resolves.toBe("https://163cn.tv/hijack1");
+
+      // 同样拒绝 javascript:，但 fetch 自己跟到了最终地址（res.url）：落 res.url
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ...mockResponse(200, {}, '<a href="javascript:alert(1)">被劫持</a>'),
+          url: "https://y.music.163.com/m/song?id=186016",
+        } as Response),
+      );
+      await expect(
+        UrlExtractor.resolveShortUrl("https://163cn.tv/hijack2"),
+      ).resolves.toBe("https://y.music.163.com/m/song?id=186016");
+    });
   });
 
   describe("格式矩阵与 #ext=.xxx 尾缀", () => {
@@ -505,6 +595,215 @@ describe("UrlExtractor", () => {
       expect(missing.httpStatus).toBe(404);
       // 显式 .m3u8 直连确认的 404 判失效：不再交还宿站（Entry 9）
       expect(missing.blocked).toEqual({ reason: "gone", status: 404 });
+    });
+  });
+
+  describe("buildPlaybackUrl：# 片段剥离与 opus 尾缀矩阵（14.3）", () => {
+    it("无后缀各格式带普通 # 片段：剥离片段后照常补 #ext（原先见 # 即原样返回，永远补不上）", () => {
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/live#t=30", {
+          type: "video",
+          format: "m3u8",
+          hasExplicitExt: false,
+        }),
+      ).toBe("https://cdn.example.com/live#ext=.m3u8");
+
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://live.example.com/flv#start=12", {
+          type: "video",
+          format: "flv",
+          hasExplicitExt: false,
+        }),
+      ).toBe("https://live.example.com/flv#ext=.flv");
+
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/audio#x=1", {
+          type: "music",
+          format: undefined,
+          hasExplicitExt: false,
+        }),
+      ).toBe("https://cdn.example.com/audio#ext=.mp3");
+
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/vod#frag", {
+          type: "video",
+          format: undefined,
+          hasExplicitExt: false,
+        }),
+      ).toBe("https://cdn.example.com/vod");
+    });
+
+    it("显式 .opus / .oga 与无后缀推断 opus 共用 #ext=.ogg（片段先剥离；原先无后缀误贴 .mp3）", () => {
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/song.opus#t=5", {
+          type: "music",
+          format: "opus",
+          hasExplicitExt: true,
+        }),
+      ).toBe("https://cdn.example.com/song.opus#ext=.ogg");
+
+      expect(
+        UrlExtractor.buildPlaybackUrl(
+          "https://cdn.example.com/voice.oga?ts=1#x",
+          {
+            type: "music",
+            format: "oga",
+            hasExplicitExt: true,
+          },
+        ),
+      ).toBe("https://cdn.example.com/voice.oga?ts=1#ext=.ogg");
+
+      // 无后缀经 MIME 推断出 opus（audio/opus 等裸 Opus 流）
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/audio", {
+          type: "music",
+          format: "opus",
+          hasExplicitExt: false,
+        }),
+      ).toBe("https://cdn.example.com/audio#ext=.ogg");
+    });
+
+    it("用户自带 #ext= 是最强意图，原样尊重不覆盖；显式非 opus 扩展名剥片段后不加缀", () => {
+      expect(
+        UrlExtractor.buildPlaybackUrl(
+          "https://cdn.example.com/a.m3u8#ext=.m4a",
+          {
+            type: "video",
+            format: "m3u8",
+            hasExplicitExt: true,
+          },
+        ),
+      ).toBe("https://cdn.example.com/a.m3u8#ext=.m4a");
+
+      expect(
+        UrlExtractor.buildPlaybackUrl(
+          "https://cdn.example.com/voice.opus#ext=.ogg",
+          {
+            type: "music",
+            format: "opus",
+            hasExplicitExt: true,
+          },
+        ),
+      ).toBe("https://cdn.example.com/voice.opus#ext=.ogg");
+
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/a.mp3#x=1", {
+          type: "music",
+          format: "mp3",
+          hasExplicitExt: true,
+        }),
+      ).toBe("https://cdn.example.com/a.mp3");
+
+      // 名为 ext 的普通片段参数（无点扩展名）不是用户后缀：照常剥片段补缀
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/live#ext=30", {
+          type: "video",
+          format: "m3u8",
+          hasExplicitExt: false,
+        }),
+      ).toBe("https://cdn.example.com/live#ext=.m3u8");
+
+      // 无片段的既有行为零回归
+      expect(
+        UrlExtractor.buildPlaybackUrl("https://cdn.example.com/a.mp3", {
+          type: "music",
+          format: "mp3",
+          hasExplicitExt: true,
+        }),
+      ).toBe("https://cdn.example.com/a.mp3");
+      expect(
+        UrlExtractor.buildPlaybackUrl(
+          "https://cdn.example.com/movie.mp4?sig=1",
+          {
+            type: "video",
+            format: "mp4",
+            hasExplicitExt: true,
+          },
+        ),
+      ).toBe("https://cdn.example.com/movie.mp4?sig=1");
+    });
+
+    it("无后缀 m3u8 带 #t=30：探测整链后 playbackUrl 剥片段补 #ext=.m3u8", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        mockResponse(200, {
+          "content-type": "application/vnd.apple.mpegurl",
+        }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      vi.spyOn(ParseMediaMetaData, "probeM3U8").mockResolvedValueOnce({
+        duration: 180,
+        isLive: false,
+        timedOut: false,
+        m3u8Text: "#EXTM3U\n#EXTINF:180,\na.ts\n#EXT-X-ENDLIST",
+      });
+
+      const res = await UrlExtractor.probeDirectMedia(
+        "https://stream.example.com/hls#t=30",
+      );
+      expect(res).toMatchObject({
+        isMedia: true,
+        type: "video",
+        playbackUrl: "https://stream.example.com/hls#ext=.m3u8",
+        format: "m3u8",
+      });
+    });
+
+    it("无后缀 opus MIME（audio/ogg; codecs=opus）：format=opus 且补 #ext=.ogg（不再是 .mp3）", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          mockResponse(200, { "content-type": "audio/ogg; codecs=opus" }),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+      vi.spyOn(ParseMediaMetaData, "probeAudioDuration").mockResolvedValueOnce({
+        duration: 185,
+        isLive: false,
+        timedOut: false,
+      });
+
+      const res = await UrlExtractor.probeDirectMedia(
+        "https://cdn.example.com/audio/voice",
+      );
+      expect(res).toMatchObject({
+        isMedia: true,
+        type: "music",
+        format: "opus",
+        playbackUrl: "https://cdn.example.com/audio/voice#ext=.ogg",
+        contentType: "audio/ogg",
+      });
+    });
+
+    it("无后缀音频 MIME 推断基类型先行：仅 audio/ogg 家族认 codecs=opus，其余容器不被重分类", async () => {
+      vi.spyOn(ParseMediaMetaData, "probeAudioDuration").mockResolvedValue({
+        duration: 185,
+        isLive: false,
+        timedOut: false,
+      });
+      const cases: ReadonlyArray<readonly [string, string, string]> = [
+        ["audio/ogg; codecs=opus", "opus", "#ext=.ogg"],
+        ["audio/opus", "opus", "#ext=.ogg"],
+        ["audio/mp4; codecs=opus", "m4a", "#ext=.mp3"],
+        ["audio/webm; codecs=opus", "weba", "#ext=.mp3"],
+      ];
+
+      for (const [mime, format, suffix] of cases) {
+        vi.stubGlobal(
+          "fetch",
+          vi
+            .fn()
+            .mockResolvedValueOnce(mockResponse(200, { "content-type": mime })),
+        );
+
+        const res = await UrlExtractor.probeDirectMedia(
+          "https://cdn.example.com/audio/stream",
+        );
+        expect(res, mime).toMatchObject({
+          isMedia: true,
+          type: "music",
+          format,
+          playbackUrl: `https://cdn.example.com/audio/stream${suffix}`,
+        });
+      }
     });
   });
 

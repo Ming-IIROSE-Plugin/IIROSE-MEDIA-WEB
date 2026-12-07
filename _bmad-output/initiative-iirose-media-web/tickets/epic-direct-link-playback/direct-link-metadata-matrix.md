@@ -251,7 +251,7 @@
   - **无扩展名 MP3**（实测静态无后缀 MP3 `1a643e9e0743dee8732554d0e870055a`）：原 URL 误入 `<video>` 弹黑框（`isVid=true, w=0`）；`#.mp3` 虽巧合命中 `mediaTypeAudio` 末尾正则但 `getUrlFileType` 仍失效；**`#ext=.mp3`** 同时满足 `getUrlFileType="mp3"` 与 `mediaTypeIsVideo=false`，稳定走 `<audio>`（`t=2.38→4.37`）。
   - **无扩展名 MP4**（实测 SCF `/proxy?url=...%2Emp4`）：原 URL 与 `#ext=.mp4` 均在 `<video>` 正常起播（640×360，48/80 帧）。
   - **无扩展名 M3U8**（实测同源别名 `https://test-streams.mux.dev/x36xhzz/spike-noext-hls` 返回真实 `x36xhzz.m3u8`）：原 URL 与 `#.m3u8` **均绕过 `hls.js`**（`hasHls=false`，测试用 HeadlessChrome 155 仅因内置实验性原生 HLS 才侥幸播放，常规无原生 HLS 桌面浏览器必败）；仅 **`#ext=.m3u8`** 命中 `getUrlFileType="m3u8"` 并激活宿站 `hls.js`（`hasHls=true`，1280×720，331 帧）。
-  - **下游交接约定（Entry 2）**：对无扩展名直链以及 `.opus`/`.oga`，当原 URL 不含 `#` 时，按探测到的实际类型追加宿站原生尾缀：HLS → `#ext=.m3u8`（实测确认，**要求源站 CORS**），FLV → `#ext=.flv`（仅按 `getUrlFileType` 推论、未真站实测，且同样**要求源站 CORS**），音频（含 `.opus`/`.oga`）→ `#ext=.mp3` / `#ext=.ogg`（不再使用原先猜测的 `#.mp3` / `#.m3u8`）。
+  - **下游交接约定（Entry 2）**：对无扩展名直链以及 `.opus`/`.oga`，预存普通 `#` 片段先剥离、用户自带的 `#ext=` 尊重原样（14.3 起，原为「原 URL 不含 `#` 才追加」），按探测到的实际类型追加宿站原生尾缀：HLS → `#ext=.m3u8`（实测确认，**要求源站 CORS**），FLV → `#ext=.flv`（仅按 `getUrlFileType` 推论、未真站实测，且同样**要求源站 CORS**），音频（含 `.opus`/`.oga`，无后缀经 MIME 推断出 opus 的同样补 `.ogg`）→ `#ext=.mp3` / `#ext=.ogg`（不再使用原先猜测的 `#.mp3` / `#.m3u8`）。
 
 **6 小时（`21600s`）直播流时长实测与注意事项**：
 

@@ -82,6 +82,12 @@ const SHORT_LINK_HOSTS = new Set([
   "www.163cn.tv",
 ]);
 
+/** GM 短链请求的连接超时：只注册 ontimeout 不设 timeout 字段时，连接僵死永不 settle */
+const GM_SHORT_LINK_TIMEOUT_MS = 5000;
+
+/** 短链三级解析（GM 5s + b23.wtf 4s + 代理 5s）最坏串行约 14 秒，加余量整体兜底 ~16 秒 */
+const SHORT_LINK_OVERALL_TIMEOUT_MS = 16000;
+
 /** 无扩展名直链 HEAD 被这些状态拒绝时，降级为 Range: bytes=0-0 的 GET 探测（429 与 500/502/503 为 2026-12-07 扩充） */
 const HEAD_FALLBACK_STATUSES = new Set([
   403, 404, 405, 429, 500, 502, 503, 501,
@@ -143,14 +149,17 @@ function matchUnsupportedMime(mime: string): string | undefined {
 }
 
 function inferAudioFormat(mime: string): DirectMediaFormat {
-  if (mime.includes("mpeg") || mime.includes("mp3")) return "mp3";
-  if (mime.includes("opus")) return "opus";
-  if (mime.includes("ogg")) return "ogg";
-  if (mime.includes("flac")) return "flac";
-  if (mime.includes("wav")) return "wav";
-  if (mime.includes("aac")) return "aac";
-  if (mime.includes("mp4") || mime.includes("m4a")) return "m4a";
-  if (mime.includes("webm")) return "weba";
+  // 基类型先行：audio/mp4 / audio/webm 等容器不看 codecs 参数，只有 audio/ogg
+  // 家族在完整串里带 opus 时按 opus 对待（裸 audio/opus 流走基类型分支同样返回 opus）
+  const base = mime.split(";")[0];
+  if (base.includes("mpeg") || base.includes("mp3")) return "mp3";
+  if (base.includes("opus")) return "opus";
+  if (base.includes("ogg")) return mime.includes("opus") ? "opus" : "ogg";
+  if (base.includes("flac")) return "flac";
+  if (base.includes("wav")) return "wav";
+  if (base.includes("aac")) return "aac";
+  if (base.includes("mp4") || base.includes("m4a")) return "m4a";
+  if (base.includes("webm")) return "weba";
   return "audio";
 }
 
@@ -425,8 +434,12 @@ export class UrlExtractor {
   }
 
   /**
-   * 按宿站 Utils.getUrlFileType / Utils.mediaType 规则为直链补齐 #ext=.xxx
-   * （原 URL 已含 # 时不覆盖；不使用已证实失效的 #.m3u8 / #.mp3）
+   * 按宿站 Utils.getUrlFileType / Utils.mediaType 规则为直链补齐 #ext=.xxx。
+   * 用户自带的 `#ext=.xxx`（点扩展名、位于末尾，与宿站 getUrlFileType 同一识别形态）是
+   * 最强意图，原样尊重不覆盖；其余普通 `#` 片段（含 `#ext=30` 这类同名普通参数）先剥离
+   * （宿站 getUrlFileType 本就会剥掉它，带着补缀等于永远补不上）；
+   * opus/oga → `#ext=.ogg` 提到 hasExplicitExt 判定之前，显式扩展名与 MIME 推断两路共用；
+   * 不使用已证实失效的 `#.m3u8` / `#.mp3`。
    */
   public static buildPlaybackUrl(
     url: string,
@@ -436,19 +449,21 @@ export class UrlExtractor {
       hasExplicitExt: boolean;
     },
   ): string {
-    if (url.includes("#")) return url;
+    if (/#ext=\.[a-z0-9]+$/i.test(url)) return url;
 
-    if (info.hasExplicitExt) {
-      if (info.format === "opus" || info.format === "oga") {
-        return `${url}#ext=.ogg`;
-      }
-      return url;
+    const withoutFragment = url.split("#")[0];
+    if (info.format === "opus" || info.format === "oga") {
+      return `${withoutFragment}#ext=.ogg`;
     }
 
-    if (info.format === "m3u8") return `${url}#ext=.m3u8`;
-    if (info.format === "flv") return `${url}#ext=.flv`;
-    if (info.type === "music") return `${url}#ext=.mp3`;
-    return url;
+    if (info.hasExplicitExt) {
+      return withoutFragment;
+    }
+
+    if (info.format === "m3u8") return `${withoutFragment}#ext=.m3u8`;
+    if (info.format === "flv") return `${withoutFragment}#ext=.flv`;
+    if (info.type === "music") return `${withoutFragment}#ext=.mp3`;
+    return withoutFragment;
   }
 
   /**
@@ -776,7 +791,12 @@ export class UrlExtractor {
 
       // 3c. 无后缀音频
       if (contentType.startsWith("audio/")) {
-        const format = inferAudioFormat(contentType);
+        // 完整 content-type（含 codecs 参数）进推断：audio/ogg 家族带 opus 认成 opus，
+        // 其余容器基类型先行、不被 codecs 里的 opus 重分类——细则见 inferAudioFormat，
+        // 否则 opus 映射 `#ext=.ogg` 只覆盖显式扩展名一路，无后缀会误贴 `#ext=.mp3`
+        const format = inferAudioFormat(
+          (response.headers.get("content-type") || "").toLowerCase(),
+        );
         const playbackUrl = this.buildPlaybackUrl(url, {
           type: "music",
           format,
@@ -842,13 +862,34 @@ export class UrlExtractor {
   }
 
   /**
-   * 追踪短链（仅限 b23.tv / 163cn.tv）重定向并获取真实目标 URL
+   * 追踪短链（仅限 b23.tv / 163cn.tv）重定向并获取真实目标 URL。
+   * 三级最坏串行约 14 秒（GM 5 + b23.wtf 4 + 代理 5），整体 ~16 秒兜底：
+   * 到点返回原 URL（短链本身交给探测管线，失败自然交还宿站），不再无限挂起、不弹新提示。
    */
   public static async resolveShortUrl(url: string): Promise<string> {
     if (!this.isShortLinkUrl(url)) {
       return url;
     }
 
+    let overallTimer: ReturnType<typeof setTimeout> | undefined;
+    const overallFallback = new Promise<string>((resolve) => {
+      overallTimer = setTimeout(
+        () => resolve(url),
+        SHORT_LINK_OVERALL_TIMEOUT_MS,
+      );
+    });
+    try {
+      return await Promise.race([
+        this.resolveShortUrlSteps(url),
+        overallFallback,
+      ]);
+    } finally {
+      if (overallTimer !== undefined) clearTimeout(overallTimer);
+    }
+  }
+
+  /** GM → b23.wtf → 代理三级解析；每级失败静默落下一级，全失败返回原 URL */
+  private static async resolveShortUrlSteps(url: string): Promise<string> {
     // 1. 如果在 Tampermonkey / 油猴环境下运行，首选 GM_xmlhttpRequest（直接绕过任何 CORS 阻断）
     const gmXhr =
       (typeof GM_xmlhttpRequest !== "undefined" ? GM_xmlhttpRequest : null) ||
@@ -861,6 +902,8 @@ export class UrlExtractor {
           gmXhr({
             method: "GET",
             url: url,
+            // 只注册 ontimeout 不设 timeout 时连接僵死永不回调（2026-12-07 审查），必须配套超时字段
+            timeout: GM_SHORT_LINK_TIMEOUT_MS,
             headers: {
               "User-Agent":
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36",
@@ -927,10 +970,14 @@ export class UrlExtractor {
         return finalUrl;
       }
       const html = await res.text();
-      // 兼容未返回 X-Final-Url 的旧代理：302 响应体可能为 <a href="目标长链">Found</a>
+      // 兼容未返回 X-Final-Url 的旧代理：302 响应体可能为 <a href="目标长链">Found</a>；
+      // 被劫持页面的首链接可能是 javascript: 等非 http(s) 协议，必须过 parseHttpUrl 校验才返回
       const hrefMatch = html.match(/<a\s+href="([^"]+)">/i);
       if (hrefMatch) {
-        return hrefMatch[1].replace(/&amp;/g, "&");
+        const cleanHref = parseHttpUrl(hrefMatch[1].replace(/&amp;/g, "&"));
+        if (cleanHref) {
+          return cleanHref;
+        }
       }
       if (res.url && res.url !== targetUrl) {
         return res.url;
