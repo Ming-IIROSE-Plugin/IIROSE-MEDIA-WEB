@@ -1,0 +1,51 @@
+# epic-direct-link-review-hardening 拆分表（按构建顺序，4 个条目；2026-12-07 基于 Epic 13 二轮全量审查推荐拆分）。
+# 1 → 2 → 3 单车道串行（都动直链/代理代码，防文件冲突）；4 收尾（文档描述最终行为）。
+# 五项判定决策的推荐倾向见 epic Notes 的 Open question，维护者在 Entry 2（HITL）逐一拍板后才实现。
+
+[[entry]]
+id = 1
+type = "story"
+title = "CORS 代理韧性三件套与 buildCorsProxyUrl 两臂单测"
+description = "关掉 2026-12-07 审查的三个线上风险：无 maxBytes/Range 的默认 GET 响应体加默认字节上限（截断带 X-Proxy-Truncated）、从首跳到响应体完成贯穿总时限（慢滴流到点 504）、res/req 挂 error 监听并在客户端断开时停止拉上游；并给 buildCorsProxyUrl 无 '?' 基址的 maxBytes 行为补直接单测钉住（含畸形 URL 断言）。改完先推插件、再广州/香港双节点部署，既有能力（OPTIONS 204 / 截断 / 跳转 / SSRF / 412 重放）零回归。"
+verify = "corsAnywhereProxy.test.ts 覆盖三道闸门与两臂拼接；部署后对两节点各验证：无 maxBytes GET 大响应被默认上限截断、慢滴上游被总时限 504、网易云/B 站搜索与 412 重放回归正常；本地 handler 单测断言客户端断开不产生未处理 error 且停止拉上游。"
+covers = ["R1"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "直链发送前判定五项决策重审与落地（FLV 非法体 / 双读不到 / 经代理 404 / HEAD 名单 / 直连上限）"
+description = "把审查判定与实际可播性相拧的五个决策交维护者拍板（推荐倾向见 epic Notes 的 Open question）：FLV 200-非 FLV 内容不再按 d:0 发出、直连与代理都读不到的 HLS 是否拦下、经代理（机房出口 IP）拿到的 404/410 是否仅 direct 确认才判失效、HEAD 拒绝降级状态码是否扩 429/5xx、m3u8 直连读取是否加内存上限。拍板后按结论实现，端到端断言从探测结果到提示文案（13.9 已钉的 FLV d:0 期望测试同步改）。"
+verify = "五项决策各有维护者拍板记录；每项按拍板落地并有从探测结果到卡片/提示的端到端测试；真站 @ 对应类直链实测与拍板规则一致；网易云/B 站与私聊防泄露无回归。"
+covers = ["R2"]
+after = [1]
+hitl = true
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "直链管线三类误伤小修（# 片段尾缀 / opus 尾缀映射 / 短链挂起与 href 回退校验）"
+description = "修审查发现的三类误伤：预存普通 # 片段的直链剥离片段后仍补正确的 #ext=.xxx（且 opus/oga → #ext=.ogg 的映射提前到 hasExplicitExt 判定之前，无后缀 MIME 推断不再误贴 .mp3）；GM_xmlhttpRequest 补 timeout 字段并给 resolveShortUrl 整体兜底，@ 短链全程有界不再无限挂起；旧代理 <a href> 兼容回退过 parseHttpUrl 校验。"
+verify = "单测覆盖：带 #t=30 的无后缀 m3u8 补 #ext=.m3u8、无后缀 opus MIME 贴 #ext=.ogg、GM 僵死链路整体超时返回原 URL、href 回退拒绝非 http(s)；真站 @ 带片段直链与短链正常点播。"
+covers = ["R3"]
+after = [2]
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Epic 13 文档归位与行文统一（structure 17 条 + prose 21 条）"
+description = "按 2026-12-07 审查的 structure 清单（Entry 7 规格迁出证据区、缺陷基线标已修复、被取代决策墓碑化、§5.2 指针化、部署文档内联 IP 范围等）与 prose 清单（术语统一「代理 / 已失效 / 源站未开放跨域 / KiB」、长句拆分、直角引号、单位统一）做纯编辑整理；工单文件名挂票号的 QUESTION 项仅在维护者确认后执行。矩阵 §4.2/§4.3 的判定细则先并入 Entry 2 拍板后的最新规则再归位。"
+verify = "structure/prose 清单逐项处置（采纳或 Notes 记录拒绝原因）；prettier --check 通过；提交为纯编辑（style: 前缀）零功能 diff；npm test 与 build 照常全绿。"
+covers = ["R4"]
+after = [1, 2, 3]
+hitl = false
+risk = "low"
+refine = true
