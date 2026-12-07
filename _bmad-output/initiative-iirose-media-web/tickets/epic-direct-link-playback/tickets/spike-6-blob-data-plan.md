@@ -1,19 +1,19 @@
 ---
-title: '真站摸底：直链格式、6 小时直播表现、代理能力与封面载体（含 blob / data / 图床）'
-type: 'chore'
+title: "真站摸底：直链格式、6 小时直播表现、代理能力与封面载体（含 blob / data / 图床）"
+type: "chore"
 ticket: 1
-created: '2026-11-25'
+created: "2026-11-25"
 status: done
-baseline_revision: '82c32f749a0d12dad0c475d6fcd0e383c79057a5'
-route: 'full'
-route_source: 'auto'
-risk: 'medium'
-review: 'quick'
-review_source: 'pinned'
-lenses_ran: ['quick']
+baseline_revision: "82c32f749a0d12dad0c475d6fcd0e383c79057a5"
+route: "full"
+route_source: "auto"
+risk: "medium"
+review: "quick"
+review_source: "pinned"
+lenses_ran: ["quick"]
 review_loop_iteration: 0
 context:
-  - '_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md'
+  - "_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md"
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
@@ -27,24 +27,26 @@ context:
 ## Boundaries & Constraints
 
 **Always:**
+
 - 单账号完成真站摸底（含整页重载校验，按维护者决策无需双账号）；复用持久化 profile（`/root/.cache/iirose-verify-profile`），绝不泄露 `.secrets/`。
 - 只读核查页面既有脚本并发送标准点播报文，不绕过访问控制或探测未公开后端。
 - 零生产代码改动、零新依赖；不修改票据文件（`epic-direct-link-playback.md`、`tickets.toml`），不运行 `pull` / `mark`；结束后清理临时脚本。
 
 **Never:**
+
 - 不改动 `src/` 或 `cloud/`，不部署云函数。
 - 不凭 `page.on("websocket").framesent` 或控制台 `m__4` 日志判发送成功（须查 `div.msgholderBox` DOM 与 `messages.html` 内 `socket.send` 包装）。
 - 不凭猜测填结论；未实测通过的一律写明实测现象与限制。
 
 ## I/O & Edge-Case Matrix
 
-| Scenario | Input / State | Expected Output / Behavior | Error Handling |
-|----------|--------------|---------------------------|----------------|
-| 封面载体 | `blob:`、`data:image/webp;base64`（5/20/50 KB，含/不含 `substring(4)`）、常规 HTTPS | 记录卡片 `<img>`、`#shareMediaAvatar`、整页重载态与 WS 稳定性 | 破图/截断/断线记录原 `src` 与错误 |
-| 图床与提取耗时 | 只读查页面既有上传入口；Range 抽音频封面；`<video>`+`<canvas>` 抽 MP4/WebM/HLS 帧 | 记录可用性、CORS 限制、耗时（ms）与成功率 | 不可用或跨域污染标为不可行/需代理 |
-| 双 CORS 代理 | 阿里云 FC vs 腾讯 SCF 实测 `HEAD`/`OPTIONS`/`Range`/`Content-Disposition` 暴露与 `200` 全量缓冲 | 记录逐项状态码与暴露头，产出 13.2 代理改造清单 | 超时/4xx/5xx 保留原始响应 |
-| 格式与无扩展名 | `.opus`/`.oga`/`.m4v`/`.flv`/`.webm`/`.mov`/`.mkv`/`.mpd` 及无后缀（原 URL vs `#.mp3`/`#.m3u8`） | 结合宿站分发逻辑与起播状态（`readyState`/`videoWidth`/`currentTime`）锁定边界 | 无声无画归类为不支持或有条件支持 |
-| 6 小时直播时长 | 发 `duration: 21600` 直播流后紧接发一条普通点播 | 记录进度条与后续点播是否接管或阻塞 | 若阻塞则如实记录供维护者复核 |
+| Scenario       | Input / State                                                                                    | Expected Output / Behavior                                                    | Error Handling                    |
+| -------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | --------------------------------- |
+| 封面载体       | `blob:`、`data:image/webp;base64`（5/20/50 KB，含/不含 `substring(4)`）、常规 HTTPS              | 记录卡片 `<img>`、`#shareMediaAvatar`、整页重载态与 WS 稳定性                 | 破图/截断/断线记录原 `src` 与错误 |
+| 图床与提取耗时 | 只读查页面既有上传入口；Range 抽音频封面；`<video>`+`<canvas>` 抽 MP4/WebM/HLS 帧                | 记录可用性、CORS 限制、耗时（ms）与成功率                                     | 不可用或跨域污染标为不可行/需代理 |
+| 双 CORS 代理   | 阿里云 FC vs 腾讯 SCF 实测 `HEAD`/`OPTIONS`/`Range`/`Content-Disposition` 暴露与 `200` 全量缓冲  | 记录逐项状态码与暴露头，产出 13.2 代理改造清单                                | 超时/4xx/5xx 保留原始响应         |
+| 格式与无扩展名 | `.opus`/`.oga`/`.m4v`/`.flv`/`.webm`/`.mov`/`.mkv`/`.mpd` 及无后缀（原 URL vs `#.mp3`/`#.m3u8`） | 结合宿站分发逻辑与起播状态（`readyState`/`videoWidth`/`currentTime`）锁定边界 | 无声无画归类为不支持或有条件支持  |
+| 6 小时直播时长 | 发 `duration: 21600` 直播流后紧接发一条普通点播                                                  | 记录进度条与后续点播是否接管或阻塞                                            | 若阻塞则如实记录供维护者复核      |
 
 </frozen-after-approval>
 
@@ -59,12 +61,14 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [x] `/tmp/iirose-verify/spike-proxy.mjs` -- 实测阿里云 FC 与腾讯 SCF 代理 5 项能力及音视频 Range 封面抽取耗时 -- 产出 §5.2 第 2、3 项网络证据
-- [x] `/tmp/iirose-verify/spike-host.mjs` -- 进 `练歌房` 只读查宿站播放器分发，再实测封面载体（含重载）、格式/无后缀起播与 6 小时直播排队 -- 产出 §5.2 第 1、2、4 项真站证据
+
+- [x] `/tmp/iirose-verify/spike-proxy.mjs` -- 实测阿里云 FC 与腾讯 SCF 代理 5 项能力及音视频 Range 封面抽取耗时 -- 产出 §5.3 第 2、3 节网络证据
+- [x] `/tmp/iirose-verify/spike-host.mjs` -- 进 `练歌房` 只读查宿站播放器分发，再实测封面载体（含重载）、格式/无后缀起播与 6 小时直播排队 -- 产出 §5.3 第 1、2、4 节真站证据
 - [x] `_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md` -- 回填 §5.3 四项结论与下游交接边界，同步更新 §2 状态列 -- 完成 Spike 交付
 - [x] `/tmp/iirose-verify/` -- 清理临时脚本与调试产物 -- 保持工作区整洁
 
 **Acceptance Criteria:**
+
 - Given 双代理实测完成，when 查看 §5.3，then 两套代理逐项状态与 13.2 改造结论明确。
 - Given 真站完成 `blob:`、`data:`（多档体积与截断对照）及重载实测，when 查看 §5.3，then 卡片与播放头像当次和重载态均有实测证据。
 - Given 格式、无后缀与 6 小时直播实测完成，when 查看 §2 与 §5.3，then 每项边界清晰锁定。
@@ -85,14 +89,14 @@ context:
 
 ### Pass 1 (`quick`, loop 0) — verdicts: 0 high, 4 medium, 2 low, 0 false, 0 maybe-false
 
-| # | Location | Verdict | Route | Evidence |
-|---|----------|---------|-------|----------|
-| 1 | `direct-link-metadata-matrix.md:154-160` | `medium` | `patch` | `聊天卡片 <img>（当次）` 缺少 `blob:`/`data:` 的 `div.msgholderBox` 实际 DOM 卡片图测量，且 `#shareMediaAvatar` 合并了当次与整页重载列（单次重载仅反映最后一条），未完整满足 AC #2。 |
-| 2 | `direct-link-metadata-matrix.md:202,213` | `medium` | `patch` | 核查 `cloud/cors-anywhere/app.js:113-123`：`res.writeHead` 已先提交上游 `content-length`，Node 中 `res.end(Buffer.alloc(0))` 不会覆写它；归零来自腾讯 SCF 网关改写，故 L213 必须强制透出并读取 `X-Proxy-Content-Length` 而非示例性可选。 |
-| 3 | `direct-link-metadata-matrix.md:231,240-241` | `medium` | `patch` | 核查 `src/tools/UrlExtractor.ts:23-25`：现正则并无 `.mpd`；且按 `tickets.toml`，格式矩阵与 `.opus`/`.oga` `#ext=.ogg` 归属 Entry 2（R4）而非 Entry 3（R1/R2）。 |
-| 4 | `direct-link-metadata-matrix.md:37,231` | `medium` | `patch` | §5.3.4 仅实测无扩展名 MP3/MP4/M3U8，未实测无扩展名 `#ext=.flv`，且 L37 遗漏了与 L30/L32 一致的源站 CORS 前置条件，违背不凭猜测填结论约束。 |
-| 5 | `direct-link-metadata-matrix.md:173-180` | `low` | `patch` | 音频内嵌封面表未说明 `4–19 ms` 直连数据采自无 CORS 限制的 Node 环境，也未注明浏览器从 `https://iirose.com` 直连需源站 CORS、否则须回退 SCF 代理（480–4,036 ms）。 |
-| 6 | `direct-link-metadata-matrix.md:167,186,189,192` | `low` | `patch` | §5.3.1 以 DataURL 字符字节数计 KB（如 `5,251 B ≈ 5 KB`），而 §5.3.2 按 `×0.75` 解码字节计 KB，口径相差约 25%，易误导维护者评估 `≤ 8–10 KB` 阈值。 |
+| #   | Location                                         | Verdict  | Route   | Evidence                                                                                                                                                                                                                                 |
+| --- | ------------------------------------------------ | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `direct-link-metadata-matrix.md:154-160`         | `medium` | `patch` | `聊天卡片 <img>（当次）` 缺少 `blob:`/`data:` 的 `div.msgholderBox` 实际 DOM 卡片图测量，且 `#shareMediaAvatar` 合并了当次与整页重载列（单次重载仅反映最后一条），未完整满足 AC #2。                                                     |
+| 2   | `direct-link-metadata-matrix.md:202,213`         | `medium` | `patch` | 核查 `cloud/cors-anywhere/app.js:113-123`：`res.writeHead` 已先提交上游 `content-length`，Node 中 `res.end(Buffer.alloc(0))` 不会覆写它；归零来自腾讯 SCF 网关改写，故 L213 必须强制透出并读取 `X-Proxy-Content-Length` 而非示例性可选。 |
+| 3   | `direct-link-metadata-matrix.md:231,240-241`     | `medium` | `patch` | 核查 `src/tools/UrlExtractor.ts:23-25`：现正则并无 `.mpd`；且按 `tickets.toml`，格式矩阵与 `.opus`/`.oga` `#ext=.ogg` 归属 Entry 2（R4）而非 Entry 3（R1/R2）。                                                                          |
+| 4   | `direct-link-metadata-matrix.md:37,231`          | `medium` | `patch` | §5.3.4 仅实测无扩展名 MP3/MP4/M3U8，未实测无扩展名 `#ext=.flv`，且 L37 遗漏了与 L30/L32 一致的源站 CORS 前置条件，违背不凭猜测填结论约束。                                                                                               |
+| 5   | `direct-link-metadata-matrix.md:173-180`         | `low`    | `patch` | 音频内嵌封面表未说明 `4–19 ms` 直连数据采自无 CORS 限制的 Node 环境，也未注明浏览器从 `https://iirose.com` 直连需源站 CORS、否则须回退 SCF 代理（480–4,036 ms）。                                                                        |
+| 6   | `direct-link-metadata-matrix.md:167,186,189,192` | `low`    | `patch` | §5.3.1 以 DataURL 字符字节数计 KB（如 `5,251 B ≈ 5 KB`），而 §5.3.2 按 `×0.75` 解码字节计 KB，口径相差约 25%，易误导维护者评估 `≤ 8–10 KB` 阈值。                                                                                        |
 
 ## Design Notes
 
@@ -102,8 +106,10 @@ context:
 ## Verification
 
 **Commands:**
+
 - `git diff --stat` -- expected: 仅改动 `direct-link-metadata-matrix.md`（与本 plan），无 `src/` / `cloud/` / 票据文件改动
 - `npm test && npm run build` -- expected: 退出码 0
 
 **Manual checks (if no CLI):**
-- 核对 `direct-link-metadata-matrix.md` §5.3 完整覆盖 §5.2 四项清单并写清下游交接边界。
+
+- 核对 `direct-link-metadata-matrix.md` §5.3 完整覆盖原摸底四项清单（原 §5.2 清单见 git 历史）并写清下游交接边界。

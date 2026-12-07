@@ -16,7 +16,7 @@
 
 ### Cors-Anywhere 转发函数
 
-插件的外网请求经两台 `Cors-Anywhere`（`ap-guangzhou` / `ap-hongkong`，代码相同）转发。入口源码在 `cloud/cors-anywhere/app.js`，**整包重建部署**：
+插件的外网请求经两台 `Cors-Anywhere` 转发函数（`ap-guangzhou` / `ap-hongkong`，代码相同，下称「代理」）转发。入口源码在 `cloud/cors-anywhere/app.js`，**整包重建部署**：
 
 ```bash
 python3 scripts/deploy_function_package.py --name Cors-Anywhere --region ap-guangzhou --dir cloud/cors-anywhere
@@ -34,7 +34,10 @@ python3 scripts/deploy_function_package.py --name Cors-Anywhere --region ap-guan
 - **`set-cookie` 隔离**：上游 `set-cookie` 只放在 `X-Proxy-Set-Cookie` 里、不原样透传（否则会往代理域名种 cookie）。
 - **`OPTIONS` 预检、头暴露与截断保护**：本地短路 `OPTIONS` 预检回 `204`（`Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`、`Access-Control-Allow-Headers: *`、`Access-Control-Max-Age: 86400`），消除广州 / 香港网关配置漂移；`Access-Control-Expose-Headers` 完整暴露 `X-Proxy-Set-Cookie, Content-Disposition, Content-Range, Content-Length, Accept-Ranges, X-Proxy-Content-Length, X-Proxy-Truncated, X-Final-Url`；上游真实 `Content-Length` 透出在 `X-Proxy-Content-Length`（因 SCF 函数 URL 网关会把 `HEAD` 的 `Content-Length` 改写为 `0`）；支持 `maxBytes`（上限 4 MiB、不透传至上游）、「带 `Range` 但上游无视回 `200` 时按 64 KiB 默认上限截断」与「无 `maxBytes` 的常规响应也按 4 MiB 默认上限截断（`HEAD`/204/304 无响应体，不设上限）」保护，截断时立即断开上游并带 `X-Proxy-Truncated: 1`（请求带 `Range` 或 `maxBytes` 时向上游强制 `Accept-Encoding: identity`）。
 - **跟随跳转与 `X-Final-Url`**：GET / HEAD 由代理自己跟随 301 / 302 / 303 / 307 / 308，最多 5 跳（未转义 UTF-8 `Location` 先由 latin1 还原；无 `Location` 的 3xx 原样交回），返回最终那一跳（`X-Proxy-Content-Length`、`maxBytes` 与 200 截断、`X-Proxy-Set-Cookie` 都按它），并用 `X-Final-Url` 写明最终地址（没有跳转时就是请求地址）。第 6 次跳转、成环、`Location` 不是 http(s) 或解析不了时回 502，不把 `Location` 交给浏览器；POST 不跟随，3xx 照旧交回。跳到另一个源（协议、主机、端口任一不同）起不再带 `cookie` 参数给的 Cookie 和 Authorization，跳回原来的源也不带。
-- **只连公网**：任何方法的起点和每一跳都先查实际要连的地址——IP 字面量（含十进制、十六进制、IPv4 映射等写法）直接查，域名查连接用的那次解析结果（解析出多个地址时有一个在范围内就整条拒掉）——命中回 403、不连接，查不了也当拦截。范围见 `_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md` §4.3（含腾讯云元数据 `169.254.0.23`）。部署的函数没有放行内网的开关（环境变量、请求参数都没有）；单测要连本机上游，只能在测试代码里经 `createRequestHandler` 注入放行。
+- **只连公网**：任何方法的起点和每一跳都先查实际要连的地址——IP 字面量（含十进制、十六进制、IPv4 映射等写法）直接查，域名查连接用的那次解析结果（解析出多个地址时有一个在范围内就整条拒掉）——命中回 403、不连接，查不了也当拦截。拦截范围摘要（IANA 特殊用途地址登记表 2026-12-03 读取里「Globally Reachable」不为 True 的条目，另加组播、已废弃的 IPv4 兼容地址与按内嵌 IPv4 判断的 NAT64；完整清单与各条目出处注记以 `_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md` §4.3 为权威来源，含腾讯云元数据 `169.254.0.23`）：
+  - IPv4：`0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.0.0.0/24`（登记为 True 的 `192.0.0.9`、`192.0.0.10` 除外）、`192.0.2.0/24`、`192.88.99.0/24`、`192.168.0.0/16`、`198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`240.0.0.0/4`、`255.255.255.255`，以及组播 `224.0.0.0/4`。
+  - IPv6：`::/128`、`::1/128`、`::/96`（已废弃的 IPv4 兼容地址，另加）、`::ffff:0:0/96`、`64:ff9b:1::/48`、`100::/64`、`100:0:0:1::/64`、`2001::/23`（其中登记为 True 的子块除外）、`2001::/32`（Teredo）、`2001:2::/48`、`2001:10::/28`、`2001:db8::/32`、`2002::/16`（6to4）、`3fff::/20`、`5f00::/16`、`fc00::/7`、`fe80::/10`、组播 `ff00::/8`；NAT64 `64:ff9b::/96` 按内嵌的 IPv4 判断。
+  - 部署的函数没有放行内网的开关（环境变量、请求参数都没有）；单测要连本机上游，只能在测试代码里经 `createRequestHandler` 注入放行。
 - **时限**：从发出第一跳到响应体完成合计 20 秒（B 站 412 换 UA 重放与响应体都在内），到点回 504（响应是全量缓冲后一次回发，客户端此前收不到任何字节，504 仍可发）；响应体另按每跳 20 秒无数据超时。客户端在响应发出前断开时，代理立即作废上游连接，不继续拉、不向死连接写。
 
 #### 已知风控现象（未登录时）

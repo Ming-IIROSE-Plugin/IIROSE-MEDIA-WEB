@@ -1,10 +1,10 @@
 ---
-title: '房间里播不了的直链不再发出：无跨域 HLS / FLV 与 404 / 410 死链'
+title: "房间里播不了的直链不再发出：无跨域 HLS / FLV 与已失效（404 / 410）直链"
 type: feature
 ticket: 9
-created: '2026-12-03'
+created: "2026-12-03"
 status: built
-baseline_revision: 'c7c70713a4e31540fec57d107b0f73f386a9aa34'
+baseline_revision: "c7c70713a4e31540fec57d107b0f73f386a9aa34"
 route: full
 route_source: auto
 risk: medium
@@ -12,7 +12,10 @@ review: quick
 review_source: pinned
 lenses_ran: [quick]
 review_loop_iteration: 1
-context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md']
+context:
+  [
+    "{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md",
+  ]
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
@@ -26,6 +29,7 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 ## Boundaries & Constraints
 
 **Always:**
+
 - 提示原文：「源站未开放跨域，房间里播不了」和「直链已失效（404）」/「直链已失效（410）」。括号是全角，里面写实际拿到的状态码。每次被拦都直接 `ShowMessage.show`，不去重。
 - 「直连读不到」指对原地址的 `fetch` 直接 reject，而且不是中止或超时。没开跨域、跳转链上有一跳没开跨域、`http://` 混合内容都算这一类。直连只要拿到 HTTP 状态，就说明跨域是开的。
 - 「代理读得到」指代理回 2xx，m3u8 被 1 MB 截断也算。代理回 403（包括 13.8 拒绝内网地址）、其他错误状态或 reject，都算读不到。
@@ -41,6 +45,7 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
   - 只在直连 reject 时再经代理查一次，带 `maxBytes=1` 和 `Range: bytes=0-0`。
 
 **Never:**
+
 - 不读 HLS 分片。
 - WAV / AAC / WEBA / WebM / MKV 不为查失效多发请求。
 - 不改 `getM3U8Duration` 的结果：影视平台逐集取时长照旧经代理拿。
@@ -51,18 +56,18 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 
 ## I/O & Edge-Case Matrix
 
-| Scenario | Input / State | Expected Output / Behavior | Error Handling |
-|----------|--------------|---------------------------|----------------|
-| HLS 没开跨域 | 显式 `.m3u8`，或无扩展名、代理 HEAD 判为 HLS；任一层列表直连 reject、代理 2xx（含截断） | 不发、不交还；提示「源站未开放跨域，房间里播不了」 | — |
-| `http://` 列表 | `http://…m3u8` 在 https 页面直连 reject，代理读得到 | 同上 | — |
-| FLV 没开跨域 | 显式 `.flv` 或无扩展名 FLV：直连 reject、代理 2xx | 同上；不再跑 `<video>` 探测 | — |
-| 显式 HLS / FLV 失效 | 直连 404 / 410，或直连 reject 后代理 404 / 410 | 不发、不交还；「直链已失效（404）」 | 只提示失效 |
-| 带扩展名容器失效 | `.mp3` / `.mp4` 等的容器头读（直连或代理）拿到 404 / 410 | 同上，括号里写实际状态码 | — |
-| 续读、尾读失效 | 头读拿到 2xx 后，续读或尾读（可能打到跳转后的最终地址）拿到 404 / 410 | 照常发出，不提示 | 不判失效 |
-| 其他读不到 | 直连拿到 401 / 403 / 5xx；或直连 reject、代理 403 / reject | 照现在的规则发出（读不到的时长按 0），不提示 | — |
-| 无扩展名失效 | 无扩展名 HLS / FLV 读到 404 / 410 | 照旧交还宿站 | 不提示 |
-| 超时 | 读列表或 FLV 检查超时 / 读容器超时、不读容器的格式 | 前者照旧提示超时、不发；后者照常发出 | — |
-| 各档位、私聊、连点 | 三个播报档位；私聊输入框；同一链接连 `@` 两次 | 都不发任何消息、不交还；每次都提示 | — |
+| Scenario            | Input / State                                                                           | Expected Output / Behavior                         | Error Handling |
+| ------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------- |
+| HLS 没开跨域        | 显式 `.m3u8`，或无扩展名、代理 HEAD 判为 HLS；任一层列表直连 reject、代理 2xx（含截断） | 不发、不交还；提示「源站未开放跨域，房间里播不了」 | —              |
+| `http://` 列表      | `http://…m3u8` 在 https 页面直连 reject，代理读得到                                     | 同上                                               | —              |
+| FLV 没开跨域        | 显式 `.flv` 或无扩展名 FLV：直连 reject、代理 2xx                                       | 同上；不再跑 `<video>` 探测                        | —              |
+| 显式 HLS / FLV 失效 | 直连 404 / 410，或直连 reject 后代理 404 / 410                                          | 不发、不交还；「直链已失效（404）」                | 只提示失效     |
+| 带扩展名容器失效    | `.mp3` / `.mp4` 等的容器头读（直连或代理）拿到 404 / 410                                | 同上，括号里写实际状态码                           | —              |
+| 续读、尾读失效      | 头读拿到 2xx 后，续读或尾读（可能打到跳转后的最终地址）拿到 404 / 410                   | 照常发出，不提示                                   | 不判失效       |
+| 其他读不到          | 直连拿到 401 / 403 / 5xx；或直连 reject、代理 403 / reject                              | 照现在的规则发出（读不到的时长按 0），不提示       | —              |
+| 无扩展名失效        | 无扩展名 HLS / FLV 读到 404 / 410                                                       | 照旧交还宿站                                       | 不提示         |
+| 超时                | 读列表或 FLV 检查超时 / 读容器超时、不读容器的格式                                      | 前者照旧提示超时、不发；后者照常发出               | —              |
+| 各档位、私聊、连点  | 三个播报档位；私聊输入框；同一链接连 `@` 两次                                           | 都不发任何消息、不交还；每次都提示                 | —              |
 
 </frozen-after-approval>
 
@@ -106,6 +111,7 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 ## Tasks & Acceptance
 
 **Execution:**
+
 - [x] `src/tools/parseMediaMetaData.ts`：
   - `fetchM3U8Text` 记下直连是否 reject。代理 2xx（含截断）时带回 `corsBlocked`。
   - `walkM3U8` 把任一层的标记记在一个随调用传下去的对象上。`probeM3U8` 结束时把它并进结果（`corsBlocked?: true`），不提前返回。
@@ -141,6 +147,7 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
   - 另加一例 `getM3U8Duration` 经代理仍拿到时长。
 
 **Acceptance Criteria:**
+
 - Given 测试账号用 Chrome 进了能播视频的媒体分享房，when 依次 `@` 下面九个链接：
   1. 没开跨域的 m3u8
   2. 没开跨域、路径以 `.flv` 结尾的 FLV
@@ -153,6 +160,7 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
   9. 开了跨域的 FLV
 
   then 前六个都没有卡片、没有原文，socket 也没发 `&1`。提示依次是：前四个「源站未开放跨域，房间里播不了」，第五个「直链已失效（404）」，第六个「直链已失效（410）」。后三个照常发出，开了跨域的两个能起播。
+
 - Given 同一个房间，when `@` 下面这些链接：
   - 开了跨域的点播 m3u8 和直播 m3u8
   - 大 MP4
@@ -194,7 +202,7 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 - **要避免的已知问题**：
   - FLV 多一次 `<video>` 请求、多等一轮首字节，慢网下超时。
   - 能播的链接因为续读、尾读读到跳转后一次性地址的 404 / 410，被误判失效。
-- **KEEP**（第 1 轮实现中经过验证的做法，重做时保留）：
+- **KEEP**（第 1 轮实现中经过验证的做法，重做时保留；重做已完成，本清单是当时的交接记录）：
   - `fetchM3U8Text`：
     - 只有直连 reject、而且不是中止或超时，才记「直连被拦」。
     - 直连拿到了响应，但读正文失败、再经代理读到的，不算没开跨域。
@@ -223,11 +231,11 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 
 判定：high 0 · medium 1 · low 2 · false 0 · maybe-false 0。去向：intent_gap 1、bad_plan 1、驳回 1。
 
-| # | 意见 | 判定 | 去向 | 依据 |
-|---|------|------|------|------|
-| R1-1 | FLV 轻读和 `<video>` 探测串行、共用 8 秒预算：开了跨域但首字节慢（单次约 4 秒以上）的 FLV，从「照常发出」变成「探测超时」 | medium | bad_plan | 属实。`UrlExtractor.ts` L546–571、L667–688 先 `probeFlvReachability`，再用剩下的预算跑 `probeVideoDuration`，要等两次首字节。`probeMediaElement` 不设 `crossOrigin`，而浏览器的 `<video>` 不支持 FLV，只会 `onerror` → `duration: 0`。所以这次探测不改变结果，只多一次请求、多等一轮，正常网络下每个 FLV 也要多等一倍。这违反了冻结规则「能发出的那些情况……不变」。根因在 Tasks 写的「其余情况照旧走 `probeVideoDuration`」。 |
-| R1-2 | 续读、尾读请求的是跳转后的最终地址（`head.finalUrl ?? url`）。一次性签名地址第二次读到 404 / 410 时，能播的链接会被判「已失效」 | low | intent_gap | 属实，但要求源站有少见的行为。`containerMetadata.ts` L2482、L2528、L2562、L2623 都用 `head.finalUrl ?? url`，并传了 `onGone`。续读和尾读只在头读拿到 2xx 之后才发，这时原链接已经证明能读。不过冻结矩阵第 5 行写明头读、续读、尾读都算，改这一条要维护者拍板。 |
-| R1-3 | plan 给的「没开跨域」测试链接是 `postman-echo.com/redirect-to?url=…`。`stripQueryAndHash` 去掉查询串后路径没有扩展名，所以真站测不到显式 `.flv` 的跨域分支 | low | 驳回 | 属实，但只涉及 plan 的测试链接，不是代码缺陷：显式分支已有单测和端到端测试覆盖。真站 AC 补测 `https://github.com/mister-ben/videojs-flvjs/raw/gh-pages/bbb.flv`：它 302 到 raw.githubusercontent.com，那一跳的 `access-control-allow-origin` 是空值。 |
+| #    | 意见                                                                                                                                                       | 判定   | 去向       | 依据                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1-1 | FLV 轻读和 `<video>` 探测串行、共用 8 秒预算：开了跨域但首字节慢（单次约 4 秒以上）的 FLV，从「照常发出」变成「探测超时」                                  | medium | bad_plan   | 属实。`UrlExtractor.ts` L546–571、L667–688 先 `probeFlvReachability`，再用剩下的预算跑 `probeVideoDuration`，要等两次首字节。`probeMediaElement` 不设 `crossOrigin`，而浏览器的 `<video>` 不支持 FLV，只会 `onerror` → `duration: 0`。所以这次探测不改变结果，只多一次请求、多等一轮，正常网络下每个 FLV 也要多等一倍。这违反了冻结规则「能发出的那些情况……不变」。根因在 Tasks 写的「其余情况照旧走 `probeVideoDuration`」。 |
+| R1-2 | 续读、尾读请求的是跳转后的最终地址（`head.finalUrl ?? url`）。一次性签名地址第二次读到 404 / 410 时，能播的链接会被判「已失效」                            | low    | intent_gap | 属实，但要求源站有少见的行为。`containerMetadata.ts` L2482、L2528、L2562、L2623 都用 `head.finalUrl ?? url`，并传了 `onGone`。续读和尾读只在头读拿到 2xx 之后才发，这时原链接已经证明能读。不过冻结矩阵第 5 行写明头读、续读、尾读都算，改这一条要维护者拍板。                                                                                                                                                                |
+| R1-3 | plan 给的「没开跨域」测试链接是 `postman-echo.com/redirect-to?url=…`。`stripQueryAndHash` 去掉查询串后路径没有扩展名，所以真站测不到显式 `.flv` 的跨域分支 | low    | 驳回       | 属实，但只涉及 plan 的测试链接，不是代码缺陷：显式分支已有单测和端到端测试覆盖。真站 AC 补测 `https://github.com/mister-ben/videojs-flvjs/raw/gh-pages/bbb.flv`：它 302 到 raw.githubusercontent.com，那一跳的 `access-control-allow-origin` 是空值。                                                                                                                                                                         |
 
 ### 第 2 轮（quick，2026-12-06）
 
@@ -243,8 +251,9 @@ context: ['{project-root}/_bmad-output/initiative-iirose-media-web/tickets/epic-
 
 ```ts
 if (meta.timedOut || aborted) return { isMedia: false, timedOut: true };
-if (meta.httpStatus === 404 || meta.httpStatus === 410) // 显式：gone；无扩展名：照旧交还
-if (meta.corsBlocked) return { isMedia: false, blocked: { reason: "cors" } };
+if (meta.httpStatus === 404 || meta.httpStatus === 410)
+  // 显式：gone；无扩展名：照旧交还
+  if (meta.corsBlocked) return { isMedia: false, blocked: { reason: "cors" } };
 ```
 
 **为什么容器失效在 `Analysis` 判**：容器读取本来就在 `Analysis` 里，有没有扩展名也只有它知道。用 `onGone` 回调，不改 `probeContainerMetadata` 的返回类型；13.7 也会读它的返回值。
@@ -256,11 +265,13 @@ if (meta.corsBlocked) return { isMedia: false, blocked: { reason: "cors" } };
 ## Verification
 
 **Commands:**
+
 - `npx vitest run src/tools/parseMediaMetaData.test.ts src/tools/containerMetadata.test.ts src/tools/UrlExtractor.test.ts src/input-behavior-module/InputPlatformAnalysis.test.ts`：预期全绿。
 - `npm test`：预期全绿。
 - `npm run build`：预期成功。
 
 **Manual checks (if no CLI):**
+
 - 实现阶段只改工作区，不提交、不推送。审查之后由主会话推送（CI 部署插件），再在真站做上面两条 AC。代理不用重新部署。
 - 测试链接（2026-12-03 已确认，显式 `.flv` 那条 2026-12-04 补充）：
   - 没开跨域的 m3u8 和无扩展名 FLV：`https://postman-echo.com/redirect-to?url=` 包住下面「开了跨域」的那两个链接。postman-echo 的 302 不带跨域头，所以算没开跨域。这个地址的路径没有扩展名，走的是无扩展名分支。
