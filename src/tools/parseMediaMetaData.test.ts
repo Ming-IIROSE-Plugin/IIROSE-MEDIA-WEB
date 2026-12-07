@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SendFetch } from "../Api";
 import {
+  buildCorsProxyUrl,
   createTimeoutSignal,
   isAbortLikeError,
   LIVE_STREAM_DEFAULT_DURATION,
@@ -1315,6 +1316,51 @@ describe("直链探测共享底层工具", () => {
     expect(isAbortLikeError(new TypeError("Failed to fetch"))).toBe(false);
     expect(isAbortLikeError(null)).toBe(false);
     expect(isAbortLikeError("AbortError")).toBe(false);
+  });
+
+  it("buildCorsProxyUrl：带 ?url= 的基址追加 &maxBytes=，无 ? 的基址返回裸基址且绝不出现 maxBytes", () => {
+    const target = "https://cdn.example.com/a.mp3?x=1";
+    const encoded = encodeURIComponent(target);
+
+    // 带 ? 的基址（SendFetch.cncors 就是 ?url= 结尾的形态）：照旧追加 &maxBytes=
+    expect(buildCorsProxyUrl(target, SendFetch.cncors, 1024)).toBe(
+      `${SendFetch.cncors}${encoded}&maxBytes=1024`,
+    );
+
+    // 无 ? 的 path 式基址：maxBytes 被丢弃——path 式代理把 / 后整段当目标 URL，
+    // 追加会污染目标；钉死「绝不出现 maxBytes」，防好心把丢参演进成畸形 query
+    const pathStyle = buildCorsProxyUrl(target, "https://p.example/", 1024);
+    expect(pathStyle).toBe(`https://p.example/${encoded}`);
+    expect(pathStyle).not.toContain("maxBytes");
+
+    // 不传 maxBytes：两臂都只做原样拼接
+    expect(buildCorsProxyUrl(target, SendFetch.cncors)).toBe(
+      `${SendFetch.cncors}${encoded}`,
+    );
+    expect(buildCorsProxyUrl(target, "https://p.example/")).toBe(
+      `https://p.example/${encoded}`,
+    );
+  });
+
+  it("buildCorsProxyUrl：畸形输入按现实现钉住（裸 ? 结尾基址 / 带 # 片段目标 / 空串）", () => {
+    const enc = encodeURIComponent("https://a.example/x.mp3");
+
+    // 基址以裸 ? 结尾：includes 命中，照样追加 &maxBytes=（拼出无名首参数的畸形 query）
+    expect(
+      buildCorsProxyUrl("https://a.example/x.mp3", "https://p.example/?", 1024),
+    ).toBe(`https://p.example/?${enc}&maxBytes=1024`);
+
+    // 目标带 # 片段：整段 encodeURIComponent，# 编码成 %23 原样拼进基址
+    const frag = "https://cdn.example.com/a.mp3#t=5";
+    expect(buildCorsProxyUrl(frag, "https://p.example/")).toBe(
+      `https://p.example/${encodeURIComponent(frag)}`,
+    );
+
+    // 空串基址：只剩编码后的目标，maxBytes 照无 ? 臂丢弃；空目标：只剩基址本身
+    expect(buildCorsProxyUrl("https://a.example/x.mp3", "", 1024)).toBe(enc);
+    expect(buildCorsProxyUrl("", "https://p.example/")).toBe(
+      "https://p.example/",
+    );
   });
 
   it("createTimeoutSignal：超时中止、外部信号联动，cleanup 清除定时器与外部监听", () => {

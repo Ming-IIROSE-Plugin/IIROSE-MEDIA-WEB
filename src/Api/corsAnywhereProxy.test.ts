@@ -26,6 +26,7 @@ const proxyModule = require("../../cloud/cors-anywhere/app.js") as {
   isBlockedAddress: (ip: unknown) => boolean;
   DEFAULT_RANGE_FALLBACK_MAX_BYTES: number;
   MAX_ALLOWED_MAX_BYTES: number;
+  DEFAULT_BODY_MAX_BYTES: number;
 };
 
 // 13.2 部署时的 Expose-Headers；13.8 只允许在它后面多一个 X-Final-Url
@@ -353,12 +354,26 @@ describe("cloud/cors-anywhere/app.js", () => {
         res.on("close", () => clearTimeout(timer));
         return;
       }
-      // 响应头马上给、响应体晚到：不受到头总时限约束
+      // 响应头马上给、响应体 600ms 后才结束：总时限（slowProxy 300ms）到点即 504
       if (u.pathname === "/slow/body") {
         res.writeHead(200, { "Content-Type": "text/plain" });
         res.write("part1-");
         const timer = setTimeout(() => res.end("part2"), 600);
         res.on("close", () => clearTimeout(timer));
+        return;
+      }
+      // 慢滴响应体：头立刻给、body 每 100ms 滴 1 字节且一直不结束——旧实现里这种流
+      // 每跳无数据超时被 1 字节无限续命，总时限（贯穿到响应完成）到点必须 504
+      if (u.pathname === "/slow/drip") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        const dripTimer = setInterval(() => {
+          if (res.destroyed || res.writableEnded) {
+            clearInterval(dripTimer);
+            return;
+          }
+          res.write("x");
+        }, 100);
+        res.on("close", () => clearInterval(dripTimer));
         return;
       }
 
@@ -405,7 +420,9 @@ describe("cloud/cors-anywhere/app.js", () => {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(over.length),
         });
-        res.end(over);
+        // 不主动 end（Content-Length 已声明 4 MiB + 64 KiB）：保证代理截断销毁上游时
+        // 响应必然未写完，「上游连接立即断」在 abortedPaths 里是确定性可观测的。
+        res.write(over);
         return;
       }
 
@@ -592,6 +609,21 @@ describe("cloud/cors-anywhere/app.js", () => {
     );
   });
 
+  it("无 maxBytes/Range 的 GET 大响应也按默认 4 MiB 上限截断并立即断开上游", async () => {
+    const res = await sendRequest(localProxy, proxyPath(`${baseA}/over-4mb`));
+
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBe(proxyModule.DEFAULT_BODY_MAX_BYTES);
+    expect(res.headers["content-length"]).toBe(
+      String(proxyModule.DEFAULT_BODY_MAX_BYTES),
+    );
+    expect(res.headers["x-proxy-truncated"]).toBe("1");
+    expect(res.headers["x-proxy-content-length"]).toBe(
+      String(4 * 1024 * 1024 + 65536),
+    );
+    await waitFor(() => abortedPaths.includes("/over-4mb"));
+  });
+
   it("显式 maxBytes 按上限截断且绝不透传 maxBytes 至上游 query", async () => {
     const target = `${baseA}/ignore-range-200?foo=bar`;
     const res = await sendRequest(
@@ -606,6 +638,43 @@ describe("cloud/cors-anywhere/app.js", () => {
     expect(res.headers["x-proxy-content-length"]).toBe(String(256 * 1024));
     expect(lastUpstreamSeen.url).toBe("/ignore-range-200?foo=bar");
     expect(lastUpstreamSeen.url).not.toContain("maxBytes");
+  });
+
+  it("显式 maxBytes 优先于默认 4 MiB 臂：超限大响应按显式值截断（不被新默认臂改变）", async () => {
+    const res = await sendRequest(
+      localProxy,
+      proxyPath(`${baseA}/over-4mb`, "&maxBytes=1024"),
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBe(1024);
+    expect(res.headers["x-proxy-truncated"]).toBe("1");
+  });
+
+  it("HEAD 属 noBody 响应：不设字节上限、不触发截断（即使 maxBytes=0）", async () => {
+    const res = await sendRequest(
+      localProxy,
+      proxyPath(`${baseA}/media.mp4`, "&maxBytes=0"),
+      { method: "HEAD" },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBe(0);
+    expect(res.headers["x-proxy-truncated"]).toBeUndefined();
+    expect(res.headers["x-proxy-content-length"]).toBe("991017");
+  });
+
+  it("带 Range 但上游回 200：仍按 64 KiB（比默认 4 MiB 更紧）截断（不被新默认臂改变）", async () => {
+    const res = await sendRequest(localProxy, proxyPath(`${baseA}/over-4mb`), {
+      headers: { Range: "bytes=0-0" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBe(proxyModule.DEFAULT_RANGE_FALLBACK_MAX_BYTES);
+    expect(res.headers["x-proxy-truncated"]).toBe("1");
+    expect(res.headers["x-proxy-content-length"]).toBe(
+      String(4 * 1024 * 1024 + 65536),
+    );
   });
 
   it("无 Content-Length 的持续流在达到 maxBytes 后立即断开上游并标记截断", async () => {
@@ -1169,11 +1238,42 @@ describe("cloud/cors-anywhere/app.js", () => {
       expect(res.status).toBe(504);
     });
 
-    it("响应头准时到了，响应体慢不算超时（仍按无数据超时）", async () => {
+    it("响应头准时到了，响应体拖过总时限同样回 504（总时限贯穿到响应完成）", async () => {
       const res = await sendRequest(slowProxy, proxyPath(`${baseA}/slow/body`));
-      expect(res.status).toBe(200);
-      expect(res.body.toString()).toBe("part1-part2");
-      expect(res.headers["x-final-url"]).toBe(`${baseA}/slow/body`);
+      expect(res.status).toBe(504);
+      // 600ms 后才到的 part2 不再被等到：到点即销毁上游，别让慢响应体续命
+      await waitFor(() => abortedPaths.includes("/slow/body"));
+    });
+
+    it("慢滴响应体（每 100ms 1 字节）不能无限续命：总时限到点 504 并销毁上游", async () => {
+      const startedAt = Date.now();
+      const res = await sendRequest(slowProxy, proxyPath(`${baseA}/slow/drip`));
+      expect(res.status).toBe(504);
+      expect(Date.now() - startedAt).toBeLessThan(1500);
+      await waitFor(() => abortedPaths.includes("/slow/drip"));
+    });
+  });
+
+  describe("客户端断开（res 守卫）", () => {
+    it("客户端在响应发出前断开：上游立即销毁、不再继续拉，且无未处理 error", async () => {
+      const req = http.request(
+        new URL(proxyPath(`${baseA}/infinite-stream`), localProxy),
+        { method: "GET" },
+        () => {},
+      );
+      req.on("error", () => {});
+      req.end();
+      // 上游已收到请求、开始滴数据（代理在全量缓冲，客户端还什么都收不到）
+      await waitFor(() => seen.length === 1);
+      req.destroy();
+
+      await waitFor(() => abortedPaths.includes("/infinite-stream"));
+      const frozen = infiniteStreamChunksSent;
+      await new Promise((r) => setTimeout(r, 100));
+      expect(infiniteStreamChunksSent).toBe(frozen);
+      // 本用例直接证明的是：上游已作废（abortedPaths 记录）且分片计数冻结。「不向死连接
+      // 写」由结构保证兜住——discardUpstream 先 settle，finish 及其写路径不再可达；res 上
+      // 的 error 空监听防进程级崩溃（它会吞掉这类错误，故用例通过不构成「零写入」的证明）。
     });
   });
 

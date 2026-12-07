@@ -26,6 +26,15 @@
 // - 从发出第一跳到收到最终那一跳的响应头合计 20 秒（412 换 UA 重放也算在内），到点回 504；
 //   响应体仍按每跳 20 秒无数据超时。
 //
+// 改动记录（2026-12-07 · Epic 14.1）：三道闸门与断连清理（2026-12-07 审查发现的三个线上风险）。
+// - 默认字节上限：无 maxBytes 的常规响应也按 DEFAULT_BODY_MAX_BYTES（4 MiB）封顶——平台流量全是
+//   小 JSON，公网无鉴权的函数 URL 不能让人用大响应把共享 SCF 实例 OOM；截断复用现有
+//   X-Proxy-Truncated 并立即断开上游。
+// - 总时限贯穿到响应完成：最终那一跳不再触发 settle（旧实现响应头一到闹钟就停，慢滴响应
+//   体每 15 秒 1 字节可无限续命）；finish()（正常结束与截断）与各错误终态（settle 里）才清闹钟。
+// - res 挂 error/close 监听：客户端断开即作废上游（retire），不再继续拉、不往死连接写；未处理的
+//   res error 事件会杀掉进程。proxyRes 的 error/aborted 守卫补 _imwRetired 检查防噪声。
+//
 // 注意：B 站搜索对云函数出口 IP 有风控（v_voucher），这与本文件无关——登录态下才稳定。
 
 var __importDefault =
@@ -41,13 +50,15 @@ const dns_1 = require("dns");
 const net_1 = require("net");
 
 const UPSTREAM_TIMEOUT_MS = 20000;
-// 从发出第一跳到收到最终那一跳的响应头，合计不超过这么久
+// 从发出第一跳到响应体完成（finish 才清这个闹钟），合计不超过这么久
 const HEADERS_TIMEOUT_MS = 20000;
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const BLOCKED_ERROR_CODE = "ERR_PROXY_BLOCKED";
 const DEFAULT_RANGE_FALLBACK_MAX_BYTES = 64 * 1024;
 const MAX_ALLOWED_MAX_BYTES = 4 * 1024 * 1024;
+// 无 maxBytes 的常规响应也封顶：独立常量与显式上限区分语义（值同为 4 MiB）
+const DEFAULT_BODY_MAX_BYTES = 4 * 1024 * 1024;
 const ALLOW_METHODS = "GET, HEAD, POST, OPTIONS";
 const EXPOSE_HEADERS =
   "X-Proxy-Set-Cookie, Content-Disposition, Content-Range, Content-Length, Accept-Ranges, X-Proxy-Content-Length, X-Proxy-Truncated, X-Final-Url";
@@ -291,6 +302,18 @@ async function handleRequest(req, res, policy) {
     const method = (req.method || "GET").toUpperCase();
     const headers = req.headers || {};
 
+    // 客户端连接出错（含向已断开的连接写数据）：未处理的 error 事件会杀掉进程，先挂空监听。
+    res.on("error", () => {});
+    // 客户端在响应写完前断开时作废上游。作废钩子在链路建好后才赋值：POST 读 body 的 await
+    // 期间断开时还没有上游可作废，discardUpstream 仍为 null、此处不做任何事——parseBody
+    // 只在 end/error 时 settle，不监听 aborted/close，该断开不会让 await 返回（既有行为，
+    // 另行记录处理）。
+    let discardUpstream = null;
+    res.on("close", () => {
+      if (res.writableEnded || !discardUpstream) return;
+      discardUpstream();
+    });
+
     // 本地短路 OPTIONS 预检，避免双节点控制台网关配置漂移导致香港节点透传 405
     if (method === "OPTIONS") {
       setCors(res);
@@ -396,13 +419,15 @@ async function handleRequest(req, res, policy) {
       const upstreamContentLength = parseContentLength(
         upstreamContentLengthRaw,
       );
+      // 无 maxBytes 的常规响应也按默认 4 MiB 封顶（比 Range+200 的 64 KiB 宽松）；
+      // noBody（HEAD/204/304）不设字节上限、不触发截断。
       const byteLimit = noBody
         ? null
         : requestedMaxBytes !== null
           ? requestedMaxBytes
           : hasRange && statusCode === 200
             ? DEFAULT_RANGE_FALLBACK_MAX_BYTES
-            : null;
+            : DEFAULT_BODY_MAX_BYTES;
 
       const chunks = [];
       let received = 0;
@@ -411,6 +436,8 @@ async function handleRequest(req, res, policy) {
       const finish = (truncated) => {
         if (finished) return;
         finished = true;
+        // 响应完成（成功或截断）：到头总时限到此为止
+        clearTimeout(headersTimer);
         const buffer =
           chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
         const setCookies = proxyRes.headers["set-cookie"];
@@ -507,20 +534,36 @@ async function handleRequest(req, res, policy) {
 
       proxyRes.on("end", () => finish(false));
       proxyRes.on("error", (err) => {
-        if (finished || upstreamReq._imwAbortedByLimit) return;
+        // 已被限额或 retire 主动断开的上游：错误是预期内的，别打噪声、也别再写响应
+        if (
+          finished ||
+          upstreamReq._imwAbortedByLimit ||
+          upstreamReq._imwRetired
+        )
+          return;
         finished = true;
         console.log("PROXY RES ERROR:", err.message);
+        // 终态：先 settle 清掉到头闹钟，迟到的触发不再做冗余 fail/retire
+        settle();
         sendProxyError(err.message);
       });
       proxyRes.on("aborted", () => {
-        if (finished || upstreamReq._imwAbortedByLimit) return;
+        if (
+          finished ||
+          upstreamReq._imwAbortedByLimit ||
+          upstreamReq._imwRetired
+        )
+          return;
         finished = true;
+        settle();
         sendProxyError("upstream aborted");
       });
     };
 
-    // ================= 跳转链与 20 秒到头总时限 =================
-    // settled：已经回了错误，或最终那一跳已交给 handleResponse。
+    // ================= 跳转链与到头总时限 =================
+    // settled：已经回了错误，或客户端断开后主动作废——都是终态，顺手清掉到头闹钟。
+    // 412 重放与跳转不经过它；最终那一跳交给 handleResponse 后闹钟继续走（finish 才清），
+    // 慢滴响应体因此不能再靠「响应头一到闹钟就停」无限续命。
     let settled = false;
     let currentReq = null;
     let headersTimer = null;
@@ -539,6 +582,14 @@ async function handleRequest(req, res, policy) {
       upstreamReq.destroy();
     };
     const forbid = () => fail(403, "Forbidden: target is not a public address");
+
+    // 客户端在响应写完前断开：作废当前上游（不再继续拉、不往死连接写），之后的跳转/迟到的
+    // 响应头都会因 settled 被丢弃。
+    discardUpstream = () => {
+      settle();
+      const pending = currentReq;
+      if (pending) retire(pending);
+    };
 
     // 从原地址走一遍整条链；retryOn412 只给第一遍（B 站吃到 412 时换 UA 从原地址重走一次）
     const runChain = (baseHeaders, retryOn412) => {
@@ -666,14 +717,16 @@ async function handleRequest(req, res, policy) {
           });
           return;
         }
-        // 最终那一跳：到头总时限到此为止，响应体交给每跳的无数据超时
-        settle();
+        // 最终那一跳：交给 handleResponse 全量缓冲后回发。到头总时限贯穿到响应完成
+        // （finish 里才清闹钟），慢滴的响应体到点同样回 504。
         handleResponse(proxyRes, upstreamReq, hopUrl.href);
       };
 
       sendHop();
     };
 
+    // 到头总时限：从第一跳发出到响应完成全程一个窗口（重放、跳转与响应体都算在内）；
+    // 回调保持不变——body 阶段 settled 仍为 false，到点照走 fail(504)+retire。
     headersTimer = setTimeout(() => {
       if (settled) return;
       const pending = currentReq;
@@ -700,6 +753,7 @@ exports.createRequestHandler = createRequestHandler;
 exports.isBlockedAddress = isBlockedAddress;
 exports.DEFAULT_RANGE_FALLBACK_MAX_BYTES = DEFAULT_RANGE_FALLBACK_MAX_BYTES;
 exports.MAX_ALLOWED_MAX_BYTES = MAX_ALLOWED_MAX_BYTES;
+exports.DEFAULT_BODY_MAX_BYTES = DEFAULT_BODY_MAX_BYTES;
 exports.ALLOW_METHODS = ALLOW_METHODS;
 exports.EXPOSE_HEADERS = EXPOSE_HEADERS;
 
