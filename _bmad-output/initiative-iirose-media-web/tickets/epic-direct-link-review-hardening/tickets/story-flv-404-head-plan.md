@@ -81,7 +81,7 @@ context:
 - [x] `src/input-behavior-module/InputPlatformAnalysis.ts` -- `directMediaBlockedMessage` 加两条文案 -- 文案唯一产出点
 - [x] 四个测试文件 -- 按 Code Map 改钉与新增（含新文案端到端字面断言） -- 决策证据
 - [x] 矩阵 §4.2/§4.4 与 `AGENTS.md` 直链坑位同步 -- 事实同步（归位留给 14.4）
-- [ ] 真站回归 -- 媒体分享房实测：`.flv` 假文件拦下、双读不到 m3u8 拦下、直连可读 m3u8 照常起播、网易云/B 站与私聊防泄露无回归 -- 上线验证
+- [x] 真站回归 -- 媒体分享房实测：`.flv` 假文件拦下、双读不到 m3u8 拦下、直连可读 m3u8 照常起播、网易云/B 站与私聊防泄露无回归 -- 上线验证
 
 **Acceptance Criteria:**
 
@@ -95,6 +95,7 @@ context:
 ## Implementation Notes
 
 - 实现者：矩阵 Row 5/7 的「读不到」按宽解释落地——m3u8/FLV 经代理拿到 404/410 或双方非 2xx 也算读不到（对 `.mp4` 容器头读路径不适用，照旧照发）；8 个触及文件中 7 个在 HEAD 存量 prettier-dirty，edit 工具自动格式化混入重排（提交时拆 style: `901d43ec`）。
+- 主会话（2026-12-07）：真站回归（Forestia 媒体分享房、Chrome 155、注入一次）全过——① 假 `.flv`（gist raw 200+CORS+HTML 内容：`gist.githubusercontent.com/jingming295/012fd6649039882c6ab435194f6c164c/raw/fake.flv`）弹「直链内容异常，房间里播不了」，零 socket 字节、原文不进聊天、输入清空；② 不存在且无跨域的 `.m3u8`（`test-videos.co.uk/nonexistent-14-2.m3u8`：直连被拦+代理 404）弹「直链读取失败，房间里播不了」，零报文零泄露；③ mux VOD m3u8 卡片+`&1`（d=635）正常发出且宿站 hls.js 真实起播（`isShareMediaPlaying` true、currentTime 21s）；④ 网易云 `song?id=186016` 卡片带「晴天/周杰伦」+`&1`；⑤ B 站 `BV1uv411q7Mv`（代理 412 重放路径）卡片+`&1`；结束 `cut all` 清空队列。证据脚本 `/tmp/iirose-142-live/regress.mjs`（按 13.8 live 脚本样板）。
 - 主会话（2026-12-07）：quick 审查 7 条（1 intent_gap / 5 low / 1 false）全部处置——intent_gap 经维护者拍板选项 a（冻结 Always 条款同轮改写，实现零改动）；4 条 low 由实现子代理修补并复验 1,986/1,986 全绿（`readFlvHeaderDuration` 拆 `notFlv` 与读不出结论、无 reader 回退按字节封顶、`.flv` invalid 用例改喂真实非 FLV 字节流、AGENTS.md/矩阵机制描述改真）；格式化按纪律拆 `style: 901d43ec` 前置提交。
 
 ## Plan Change Log
