@@ -68,7 +68,8 @@ describe("ParseMediaMetaData", () => {
   });
 
   it("M3U8 直连遭遇 CORS 失败时自动回退 SCF 代理，并兼容 getM3U8Duration 旧签名", async () => {
-    const playlist = "#EXTM3U\n#EXTINF:12.2,\na.ts\n#EXTINF:13.2,\nb.ts\n#EXT-X-ENDLIST";
+    const playlist =
+      "#EXTM3U\n#EXTINF:12.2,\na.ts\n#EXTINF:13.2,\nb.ts\n#EXT-X-ENDLIST";
     const target = "https://no-cors.example.com/live/INDEX.M3U8";
     const fetchMock = vi
       .fn()
@@ -98,9 +99,11 @@ describe("ParseMediaMetaData", () => {
 
     // 3 层 Master → Media（允许）
     const fetch3 = vi.fn(async (input: string) => {
-      if (input.endsWith("/m1.m3u8")) return textResponse(master("sub/m2?token=1"));
+      if (input.endsWith("/m1.m3u8"))
+        return textResponse(master("sub/m2?token=1"));
       if (input.endsWith("/sub/m2?token=1")) return textResponse(master("m3"));
-      if (input.endsWith("/sub/m3")) return textResponse(master("/final/media"));
+      if (input.endsWith("/sub/m3"))
+        return textResponse(master("/final/media"));
       if (input.endsWith("/final/media")) return textResponse(media);
       return textResponse("", 404);
     });
@@ -112,7 +115,9 @@ describe("ParseMediaMetaData", () => {
     expect(ok3.duration).toBe(30);
     expect(ok3.isLive).toBe(false);
     // 经 Master 跳转时 m3u8Text 保留 Master 的 #EXT-X-MEDIA NAME 与最终 Media 的 #EXTINF
-    expect(ok3.m3u8Text).toContain('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="eng"');
+    expect(ok3.m3u8Text).toContain(
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="eng"',
+    );
     expect(ok3.m3u8Text).toContain("#EXTINF:30.1,");
 
     // 4 层 Master（超深，返回 0）
@@ -144,7 +149,10 @@ describe("ParseMediaMetaData", () => {
       "seg101.ts",
     ].join("\n");
 
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(textResponse(livePlaylist)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(textResponse(livePlaylist)),
+    );
     const live = await ParseMediaMetaData.probeM3U8(
       "https://live.example.com/room.m3u8",
     );
@@ -217,7 +225,9 @@ describe("ParseMediaMetaData", () => {
       .fn()
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockResolvedValueOnce(
-        textResponse(truncatedVod, 200, undefined, { "x-proxy-truncated": "1" }),
+        textResponse(truncatedVod, 200, undefined, {
+          "x-proxy-truncated": "1",
+        }),
       );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -387,7 +397,8 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
     `${PROXY}${encodeURIComponent(target)}&maxBytes=${maxBytes}`;
   const M3U8_PROXY_MAX = 1024 * 1024;
   const blockedByBrowser = () => new TypeError("Failed to fetch");
-  const vod = "#EXTM3U\n#EXTINF:10.4,\na.ts\n#EXTINF:9.3,\nb.ts\n#EXT-X-ENDLIST";
+  const vod =
+    "#EXTM3U\n#EXTINF:10.4,\na.ts\n#EXTINF:9.3,\nb.ts\n#EXT-X-ENDLIST";
   const masterTo = (uri: string) =>
     `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n${uri}`;
 
@@ -618,12 +629,16 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       });
       vi.stubGlobal("fetch", fetchMock);
 
-      await expect(ParseMediaMetaData.getM3U8Duration(target)).resolves.toBe(20);
+      await expect(ParseMediaMetaData.getM3U8Duration(target)).resolves.toBe(
+        20,
+      );
       // 同一份列表，直链 @ 点播这边带回了 corsBlocked
-      await expect(ParseMediaMetaData.probeM3U8(target)).resolves.toMatchObject({
-        duration: 20,
-        corsBlocked: true,
-      });
+      await expect(ParseMediaMetaData.probeM3U8(target)).resolves.toMatchObject(
+        {
+          duration: 20,
+          corsBlocked: true,
+        },
+      );
     });
   });
 
@@ -805,8 +820,13 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         (dataSize >> 16) & 0xff,
         (dataSize >> 8) & 0xff,
         dataSize & 0xff,
-        0, 0, 0, 0,
-        0, 0, 0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
       ];
       return new Uint8Array([...header, ...prevTag0, ...tagHeader, ...payload]);
     }
@@ -839,7 +859,9 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       expect(
         parseFlvHeaderDuration(
           makeFlvWithMeta({
-            props: [["duration", [0x00, ...amf0Double(MAX_DIRECT_MEDIA_DURATION)]]],
+            props: [
+              ["duration", [0x00, ...amf0Double(MAX_DIRECT_MEDIA_DURATION)]],
+            ],
           }),
           true,
         ),
@@ -855,7 +877,9 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       ]) {
         expect(
           parseFlvHeaderDuration(
-            makeFlvWithMeta({ props: [["duration", [0x00, ...amf0Double(bad)]]] }),
+            makeFlvWithMeta({
+              props: [["duration", [0x00, ...amf0Double(bad)]]],
+            }),
             true,
           ),
           String(bad),
@@ -867,17 +891,38 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         0x03,
         ...amf0String("nested"),
         0x08,
-        0, 0, 0, 1,
+        0,
+        0,
+        0,
+        1,
         ...amf0String("arr"),
         0x0a,
-        0, 0, 0, 3,
+        0,
+        0,
+        0,
+        3,
         0x05, // Null
         0x06, // Undefined
-        0x0b, ...amf0Double(1700000000000), 0x00, 0x00, // Date
-        0x00, 0x00, 0x09, // end ECMA Array
+        0x0b,
+        ...amf0Double(1700000000000),
+        0x00,
+        0x00, // Date
+        0x00,
+        0x00,
+        0x09, // end ECMA Array
         ...amf0String("long"),
-        0x0c, 0, 0, 0, 4, 0x74, 0x65, 0x73, 0x74, // Long String "test"
-        0x00, 0x00, 0x09, // end Object
+        0x0c,
+        0,
+        0,
+        0,
+        4,
+        0x74,
+        0x65,
+        0x73,
+        0x74, // Long String "test"
+        0x00,
+        0x00,
+        0x09, // end Object
       ];
       expect(
         parseFlvHeaderDuration(
@@ -910,20 +955,35 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
 
       // 双 ScriptData：首 tag 为 onCuePoint，第二 tag 为 onMetaData
       {
-        const makeScriptTag = (eventName: string, props: Array<[string, number[]]>) => {
+        const makeScriptTag = (
+          eventName: string,
+          props: Array<[string, number[]]>,
+        ) => {
           const body: number[] = [
             0x02,
             ...amf0String(eventName),
             0x08,
-            0, 0, 0, props.length,
+            0,
+            0,
+            0,
+            props.length,
           ];
           for (const [k, v] of props) body.push(...amf0String(k), ...v);
           body.push(0x00, 0x00, 0x09);
           const sz = body.length;
           const prevSize = 11 + sz;
           return [
-            18, (sz >> 16) & 0xff, (sz >> 8) & 0xff, sz & 0xff,
-            0, 0, 0, 0, 0, 0, 0,
+            18,
+            (sz >> 16) & 0xff,
+            (sz >> 8) & 0xff,
+            sz & 0xff,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
             ...body,
             (prevSize >>> 24) & 0xff,
             (prevSize >>> 16) & 0xff,
@@ -932,10 +992,25 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
           ];
         };
         const twoScriptFlv = new Uint8Array([
-          0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9,
-          0, 0, 0, 0,
-          ...makeScriptTag("onCuePoint", [["name", [0x02, ...amf0String("intro")]]]),
-          ...makeScriptTag("onMetaData", [["duration", [0x00, ...amf0Double(77.2)]]]),
+          0x46,
+          0x4c,
+          0x56,
+          0x01,
+          0x05,
+          0,
+          0,
+          0,
+          9,
+          0,
+          0,
+          0,
+          0,
+          ...makeScriptTag("onCuePoint", [
+            ["name", [0x02, ...amf0String("intro")]],
+          ]),
+          ...makeScriptTag("onMetaData", [
+            ["duration", [0x00, ...amf0Double(77.2)]],
+          ]),
         ]);
         expect(parseFlvHeaderDuration(twoScriptFlv, true)).toEqual({
           kind: "vod",
@@ -975,7 +1050,10 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
 
       // 非 FLV 字节返回 not_flv
       expect(
-        parseFlvHeaderDuration(new TextEncoder().encode("<html>hi</html>"), true),
+        parseFlvHeaderDuration(
+          new TextEncoder().encode("<html>hi</html>"),
+          true,
+        ),
       ).toEqual({ kind: "not_flv" });
       expect(
         parseFlvHeaderDuration(new Uint8Array([0x46, 0x4c, 0x56]), true),
@@ -986,9 +1064,15 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       // 1. 16 KiB 截停：合法 FLV 头 + 超大 onMetaData，前 16 KiB 全是填充字符串（无 duration）
       const filler = new Uint8Array(20 * 1024).fill(0x61);
       const longStrPayload = new Uint8Array([
-        0x02, ...amf0String("onMetaData"),
-        0x08, 0, 0, 0, 2,
-        ...amf0String("pad"), 0x0c,
+        0x02,
+        ...amf0String("onMetaData"),
+        0x08,
+        0,
+        0,
+        0,
+        2,
+        ...amf0String("pad"),
+        0x0c,
         (filler.length >>> 24) & 0xff,
         (filler.length >>> 16) & 0xff,
         (filler.length >>> 8) & 0xff,
@@ -997,10 +1081,30 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       ]);
       const dataSize = longStrPayload.length;
       const hugeFlv = new Uint8Array([
-        0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9,
-        0, 0, 0, 0,
-        18, (dataSize >> 16) & 0xff, (dataSize >> 8) & 0xff, dataSize & 0xff,
-        0, 0, 0, 0, 0, 0, 0,
+        0x46,
+        0x4c,
+        0x56,
+        0x01,
+        0x05,
+        0,
+        0,
+        0,
+        9,
+        0,
+        0,
+        0,
+        0,
+        18,
+        (dataSize >> 16) & 0xff,
+        (dataSize >> 8) & 0xff,
+        dataSize & 0xff,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         ...longStrPayload,
       ]);
       let chunkIndex = 0;

@@ -6,17 +6,17 @@
 
 ## 1. 现状代码核查基线（2026-11-25）
 
-| 模块 | 现有缺陷 | 影响 |
-| :--- | :--- | :--- |
-| `InputPlatformAnalysis.ts` + `UrlExtractor.ts` (`resolveShortUrl`) | 未限定短链域名，对任意直链都先执行 `GM_xmlhttpRequest` GET 或经代理 `fetch` + `res.text()` | 点播大体积 `.mp4`/`.flac` 直链时误发全量拉取，白等 5 秒超时或拖垮代理 |
-| `UrlExtractor.ts` (`getCorsUrl`) + `Environment.ts` + `cloud/cors-anywhere/app.js` | `getCorsUrl()` 优先取 `window.iirosemedia.cors`（阿里云 FC 根路径，不带 `?url=`）却拼接 `encodeURIComponent(url)`；且 `cloud/cors-anywhere/app.js` 仅暴露 `X-Proxy-Set-Cookie`（未暴露 `Content-Disposition` / `Content-Range`）、未在允许方法中含 `HEAD`、无 `OPTIONS` 预检处理、且用 `Buffer.concat` 全量缓冲响应体 | 无扩展名 `HEAD`、`Range` 预检、读取 `Content-Disposition` 均受阻；若上游忽略 `Range` 返回 `200 OK` 会导致云函数全量拉取大文件 |
-| `UrlExtractor.ts` (`getFilenameFromUrl`) | 仅截取 URL 最后一段路径名，且 `titleHint` 只认 `【】`/`《》`/`分享歌单:` | `.../index.m3u8` / `playlist.m3u8` / `master.m3u8` 标题退化为 `index`；用户手打 `@片名 https://...` 被忽略；未读 `Content-Disposition` |
-| `UrlExtractor.ts` (`probeDirectMedia`) | 显式扩展名分支直接调用时长探测，绕过 8 秒 `timeoutMs`；`url.includes(".m3u8")` 区分大小写（`.M3U8` 走错分支）；无扩展名分支只发 `HEAD` | 显式扩展名超时不弹提示且静默发 `duration: 0`；大写 `.M3U8` 走视频标签失败；拒绝 `HEAD`（403/404/405）的 CDN / 直播流被误判非媒体 |
-| `parseMediaMetaData.ts` (`getM3U8Duration`) | `fetch(url)` 直连未走 CORS 代理；Master Playlist 粗略匹配 `.m3u8` 子串且无递归深度限制；未区分直播流（缺 `#EXT-X-ENDLIST`） | 无 CORS 头的 m3u8 时长变 `0`；直播 m3u8 累加滑动窗口产生约 30 秒假时长 |
-| `parseMediaMetaData.ts` (`getAudioDuration` / `getVideoDuration`) | 仅判 `isNaN(duration)` 未判 `Number.isFinite`；超时 10 秒后未清空 `src` 释放连接 | 音频电台流产生 `Infinity`，进点播报文 JSON 变成 `null` 破坏房间进度条；挂起连接泄漏 |
-| `Socket/Media/index.ts` (`durationToText`) | `seconds = duration % 60` 未取整 | m3u8 累加出的浮点秒在视频卡片文案里拼出小数尾巴 |
-| `BiliBiliSettings.ts` / `RadioSettings.ts` | 两者默认直播/电台时长均为 `43200s`（12 小时） | 2026-10-19 真机报告已证实 12 小时时长会阻塞房间后续点播，不可无上限照搬 |
-| `InputPlatformAnalysis.ts`（封面 / 作者 / 码率） | 硬编码封面 `https://r.iirose.com/i/26/3/6/4/5918-8B.png`、`singer: "直链播放"`、`bitRate: 128` | 所有直链显示旧灰底收音机图与「自定义 直链播放」；视频码率也写 128 |
+| 模块                                                                               | 现有缺陷                                                                                                                                                                                                                                                                                                              | 影响                                                                                                                                   |
+| :--------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- |
+| `InputPlatformAnalysis.ts` + `UrlExtractor.ts` (`resolveShortUrl`)                 | 未限定短链域名，对任意直链都先执行 `GM_xmlhttpRequest` GET 或经代理 `fetch` + `res.text()`                                                                                                                                                                                                                            | 点播大体积 `.mp4`/`.flac` 直链时误发全量拉取，白等 5 秒超时或拖垮代理                                                                  |
+| `UrlExtractor.ts` (`getCorsUrl`) + `Environment.ts` + `cloud/cors-anywhere/app.js` | `getCorsUrl()` 优先取 `window.iirosemedia.cors`（阿里云 FC 根路径，不带 `?url=`）却拼接 `encodeURIComponent(url)`；且 `cloud/cors-anywhere/app.js` 仅暴露 `X-Proxy-Set-Cookie`（未暴露 `Content-Disposition` / `Content-Range`）、未在允许方法中含 `HEAD`、无 `OPTIONS` 预检处理、且用 `Buffer.concat` 全量缓冲响应体 | 无扩展名 `HEAD`、`Range` 预检、读取 `Content-Disposition` 均受阻；若上游忽略 `Range` 返回 `200 OK` 会导致云函数全量拉取大文件          |
+| `UrlExtractor.ts` (`getFilenameFromUrl`)                                           | 仅截取 URL 最后一段路径名，且 `titleHint` 只认 `【】`/`《》`/`分享歌单:`                                                                                                                                                                                                                                              | `.../index.m3u8` / `playlist.m3u8` / `master.m3u8` 标题退化为 `index`；用户手打 `@片名 https://...` 被忽略；未读 `Content-Disposition` |
+| `UrlExtractor.ts` (`probeDirectMedia`)                                             | 显式扩展名分支直接调用时长探测，绕过 8 秒 `timeoutMs`；`url.includes(".m3u8")` 区分大小写（`.M3U8` 走错分支）；无扩展名分支只发 `HEAD`                                                                                                                                                                                | 显式扩展名超时不弹提示且静默发 `duration: 0`；大写 `.M3U8` 走视频标签失败；拒绝 `HEAD`（403/404/405）的 CDN / 直播流被误判非媒体       |
+| `parseMediaMetaData.ts` (`getM3U8Duration`)                                        | `fetch(url)` 直连未走 CORS 代理；Master Playlist 粗略匹配 `.m3u8` 子串且无递归深度限制；未区分直播流（缺 `#EXT-X-ENDLIST`）                                                                                                                                                                                           | 无 CORS 头的 m3u8 时长变 `0`；直播 m3u8 累加滑动窗口产生约 30 秒假时长                                                                 |
+| `parseMediaMetaData.ts` (`getAudioDuration` / `getVideoDuration`)                  | 仅判 `isNaN(duration)` 未判 `Number.isFinite`；超时 10 秒后未清空 `src` 释放连接                                                                                                                                                                                                                                      | 音频电台流产生 `Infinity`，进点播报文 JSON 变成 `null` 破坏房间进度条；挂起连接泄漏                                                    |
+| `Socket/Media/index.ts` (`durationToText`)                                         | `seconds = duration % 60` 未取整                                                                                                                                                                                                                                                                                      | m3u8 累加出的浮点秒在视频卡片文案里拼出小数尾巴                                                                                        |
+| `BiliBiliSettings.ts` / `RadioSettings.ts`                                         | 两者默认直播/电台时长均为 `43200s`（12 小时）                                                                                                                                                                                                                                                                         | 2026-10-19 真机报告已证实 12 小时时长会阻塞房间后续点播，不可无上限照搬                                                                |
+| `InputPlatformAnalysis.ts`（封面 / 作者 / 码率）                                   | 硬编码封面 `https://r.iirose.com/i/26/3/6/4/5918-8B.png`、`singer: "直链播放"`、`bitRate: 128`                                                                                                                                                                                                                        | 所有直链显示旧灰底收音机图与「自定义 直链播放」；视频码率也写 128                                                                      |
 
 ---
 
@@ -24,30 +24,30 @@
 
 ### 2.1 视频直链
 
-| 格式 / 后缀 | 常见场景 | 预期定位 | 状态 |
-| :--- | :--- | :--- | :--- |
-| `.mp4` | 点播视频（H.264/AAC） | 核心支持 | 确认支持（原生 `<video>`） |
-| `.m3u8` | HLS 点播与直播流（大小写不敏感） | 核心支持（需区分点播 / 直播） | 确认支持（宿站内置 `hls.js`，**要求源站 CORS**；源站无 CORS 时不发出点播并提示，见 §4.2） |
-| `.webm` | VP8/VP9/AV1 网页视频 | 核心支持 | 确认支持（原生 `<video>`） |
-| `.flv` | HTTP-FLV 直播 / 点播流 | 有条件支持（常见直播） | **有条件支持**（宿站内置 `flv.js`，实测 CORS 源且 `d > 0` 时正常出画、无 CORS 源 `readyState=0` 失败；宿站对 `d: 0` 会立即停播，因此直连 2xx 响应顺手读开头 ≤16 KiB 解析 AMF0 `onMetaData` 点播时长，无有效时长按直播 6 小时 `21600s`；无 CORS 源不发出点播并提示，见 §4.2） |
-| `.mov` | QuickTime（H.264） | 有条件支持（HEVC 依赖端侧解码） | **确认支持（H.264）**（原生 `<video>` 正常出画；HEVC/ProRes 依赖端侧解码） |
-| `.m4v` | MP4 衍生视频封装 | 新增支持（补齐现正则遗漏） | **确认支持**（原生 `<video>` 正常出画） |
-| `.mpd` | MPEG-DASH 流 | 不支持（宿站无 `dash.js`） | **已排除（不支持）**（实测走原生 `<video>` 立即 `MediaError code=4`） |
-| `.mkv` | Matroska 容器 | 谨慎保留 / 有条件支持 | **有条件支持**（Chromium 原生 `<video>` 对 H.264/VP8 正常出画，但 AC3/DTS/HEVC 易无声无画且 Safari 不支持） |
-| 无扩展名视频 / HLS / FLV 流 | 签名直链、网盘/Alist、CDN 端点 | 经 `HEAD` → `Range: bytes=0-0` `GET` 探测 MIME | **无扩展名 MP4 / HLS 实测确认；无扩展名 FLV 仅代码推论未实测**（MP4 原 URL 即可原生起播；HLS 须用宿站原生 `#ext=.m3u8` 触发 `hls.js` 且**要求源站 CORS**，原 URL 与 `#.m3u8` 均被 `getUrlFileType` 跳过；FLV 走 `#ext=.flv` 仅按宿站 `getUrlFileType` 推论、未真站实测，且同样**要求源站 CORS**；无 CORS 的 HLS / FLV 不发出点播，见 §4.2） |
+| 格式 / 后缀                 | 常见场景                         | 预期定位                                       | 状态                                                                                                                                                                                                                                                                                                                                        |
+| :-------------------------- | :------------------------------- | :--------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.mp4`                      | 点播视频（H.264/AAC）            | 核心支持                                       | 确认支持（原生 `<video>`）                                                                                                                                                                                                                                                                                                                  |
+| `.m3u8`                     | HLS 点播与直播流（大小写不敏感） | 核心支持（需区分点播 / 直播）                  | 确认支持（宿站内置 `hls.js`，**要求源站 CORS**；源站无 CORS 时不发出点播并提示，见 §4.2）                                                                                                                                                                                                                                                   |
+| `.webm`                     | VP8/VP9/AV1 网页视频             | 核心支持                                       | 确认支持（原生 `<video>`）                                                                                                                                                                                                                                                                                                                  |
+| `.flv`                      | HTTP-FLV 直播 / 点播流           | 有条件支持（常见直播）                         | **有条件支持**（宿站内置 `flv.js`，实测 CORS 源且 `d > 0` 时正常出画、无 CORS 源 `readyState=0` 失败；宿站对 `d: 0` 会立即停播，因此直连 2xx 响应顺手读开头 ≤16 KiB 解析 AMF0 `onMetaData` 点播时长，无有效时长按直播 6 小时 `21600s`；无 CORS 源不发出点播并提示，见 §4.2）                                                                |
+| `.mov`                      | QuickTime（H.264）               | 有条件支持（HEVC 依赖端侧解码）                | **确认支持（H.264）**（原生 `<video>` 正常出画；HEVC/ProRes 依赖端侧解码）                                                                                                                                                                                                                                                                  |
+| `.m4v`                      | MP4 衍生视频封装                 | 新增支持（补齐现正则遗漏）                     | **确认支持**（原生 `<video>` 正常出画）                                                                                                                                                                                                                                                                                                     |
+| `.mpd`                      | MPEG-DASH 流                     | 不支持（宿站无 `dash.js`）                     | **已排除（不支持）**（实测走原生 `<video>` 立即 `MediaError code=4`）                                                                                                                                                                                                                                                                       |
+| `.mkv`                      | Matroska 容器                    | 谨慎保留 / 有条件支持                          | **有条件支持**（Chromium 原生 `<video>` 对 H.264/VP8 正常出画，但 AC3/DTS/HEVC 易无声无画且 Safari 不支持）                                                                                                                                                                                                                                 |
+| 无扩展名视频 / HLS / FLV 流 | 签名直链、网盘/Alist、CDN 端点   | 经 `HEAD` → `Range: bytes=0-0` `GET` 探测 MIME | **无扩展名 MP4 / HLS 实测确认；无扩展名 FLV 仅代码推论未实测**（MP4 原 URL 即可原生起播；HLS 须用宿站原生 `#ext=.m3u8` 触发 `hls.js` 且**要求源站 CORS**，原 URL 与 `#.m3u8` 均被 `getUrlFileType` 跳过；FLV 走 `#ext=.flv` 仅按宿站 `getUrlFileType` 推论、未真站实测，且同样**要求源站 CORS**；无 CORS 的 HLS / FLV 不发出点播，见 §4.2） |
 
 ### 2.2 音频直链
 
-| 格式 / 后缀 | 常见场景 | 预期定位 | 状态 |
-| :--- | :--- | :--- | :--- |
-| `.mp3` | 通用有损音频 | 核心支持 | 确认支持（原生 `<audio>`） |
-| `.m4a` | AAC in MP4（播客、网盘、流媒体） | 核心支持 | 确认支持（原生 `<audio>`） |
-| `.flac` | 无损音频 | 核心支持 | 确认支持（原生 `<audio>`） |
-| `.wav` | 无压缩音频 | 核心支持 | 确认支持（原生 `<audio>`） |
-| `.ogg` / `.oga` / `.opus` | Vorbis / Opus（补齐 `.opus`、`.oga`） | 核心支持 | **确认支持（`.opus`/`.oga` 在视频房须补 `#ext=.ogg`）**（实测两者不在宿站 `mediaTypeAudio` 名单内，直发会误入 `<video>` 弹黑框，加 `#ext=.ogg` 后稳定走 `<audio>`） |
-| `.aac` | ADTS 音频流 | 支持 | **确认支持**（原生 `<audio>` 正常推进） |
-| `.weba` | WebM 音频 | 支持 | **确认支持**（命中宿站 `mediaTypeAudio`，原生 `<audio>` 对有效 WebM/Opus 音频正常推进） |
-| 无扩展名音频 / 持续电台流 | 签名直链、Icecast/Shoutcast | 经 `HEAD` → `Range` `GET` 探测 MIME；持续流按直播规则处理 | **确认支持（须用宿站原生 `#ext=.mp3` 等音频尾缀）**（实测原 URL 在视频房会误入 `<video>` 弹黑框；追加 `#ext=.mp3` 命中 `mediaTypeExtAudio` 稳定走 `<audio>`） |
+| 格式 / 后缀               | 常见场景                              | 预期定位                                                  | 状态                                                                                                                                                                |
+| :------------------------ | :------------------------------------ | :-------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.mp3`                    | 通用有损音频                          | 核心支持                                                  | 确认支持（原生 `<audio>`）                                                                                                                                          |
+| `.m4a`                    | AAC in MP4（播客、网盘、流媒体）      | 核心支持                                                  | 确认支持（原生 `<audio>`）                                                                                                                                          |
+| `.flac`                   | 无损音频                              | 核心支持                                                  | 确认支持（原生 `<audio>`）                                                                                                                                          |
+| `.wav`                    | 无压缩音频                            | 核心支持                                                  | 确认支持（原生 `<audio>`）                                                                                                                                          |
+| `.ogg` / `.oga` / `.opus` | Vorbis / Opus（补齐 `.opus`、`.oga`） | 核心支持                                                  | **确认支持（`.opus`/`.oga` 在视频房须补 `#ext=.ogg`）**（实测两者不在宿站 `mediaTypeAudio` 名单内，直发会误入 `<video>` 弹黑框，加 `#ext=.ogg` 后稳定走 `<audio>`） |
+| `.aac`                    | ADTS 音频流                           | 支持                                                      | **确认支持**（原生 `<audio>` 正常推进）                                                                                                                             |
+| `.weba`                   | WebM 音频                             | 支持                                                      | **确认支持**（命中宿站 `mediaTypeAudio`，原生 `<audio>` 对有效 WebM/Opus 音频正常推进）                                                                             |
+| 无扩展名音频 / 持续电台流 | 签名直链、Icecast/Shoutcast           | 经 `HEAD` → `Range` `GET` 探测 MIME；持续流按直播规则处理 | **确认支持（须用宿站原生 `#ext=.mp3` 等音频尾缀）**（实测原 URL 在视频房会误入 `<video>` 弹黑框；追加 `#ext=.mp3` 命中 `mediaTypeExtAudio` 稳定走 `<audio>`）       |
 
 ### 2.3 明确不支持（排除并直接提示）
 
@@ -83,6 +83,7 @@
 标题与作者写进卡片 `m` 和 `&1` 前统一清洗：去掉控制符、零宽字符、双向控制符与 BOM（保留 ZWJ / ZWNJ，清洗后为空视为缺失、改用下一来源），超过 100 个字符（按码点计）时保留前 99 个再加「…」。
 
 ### 作者 / 副标题（`singer` 字段）与码率约定
+
 - **作者/副标题**：
   - 点播且读到真实歌手/作者 → 直接使用真实作者；
   - 直播流 → 统一在副标题位标注「直播」（格式：`直播 · {主域名}`，无域名时为 `直播流`），保持标题栏干净只放流名称（维护者已确认）；
@@ -131,11 +132,13 @@
 ## 5. 默认封面设计规格与 Entry 1（Spike）摸底清单
 
 ### 5.1 自设计统一默认封面（三态）
+
 - **三态区分**：① 直链视频、② 直链音频、③ 直播流；
 - **视觉方向与定稿结果（Entry 5 已落地）**：沉稳深暖底（适配宿站深/浅主题聊天卡片及底部条缩略图）+ 极简线条光效（「第三轮 04 流光」方案，对齐 `_bmad-output/initiative-iirose-media-web/ux-media-desk/DESIGN.md` 纸/墨/蔷薇红体系），正方形高清位图（1024×1024 JPEG，40px–64px 小方块下轮廓清晰不糊），并配套取自封面暗部的 6 位十六进制卡片颜色（不带 `#`）；
 - **已托管常量地址（`src/tools/directMediaCovers.ts`）**：视频 `https://r.iirose.com/i/26/12/3/3/4908-O6.jpg`（`140A10`）、音频 `https://r.iirose.com/i/26/12/3/3/4909-NT.jpg`（`110B18`）、直播 `https://r.iirose.com/i/26/12/3/3/4911-CG.jpg`（`17080C`），已全面替换旧收音机占位图。
 
 ### 5.2 Entry 1（Spike）真站验证清单（时间盒：1 个会话，结果回填 §5.3）
+
 1. **封面载体真实表现（回应用户「卡片图片可发 blob」线索）**：
    - 在真站单测试账号下，对聊天点播卡片与播放报文（注意当前播放报文会对封面截断前 4 字符）分别测试：
      - `blob:` URL；
@@ -159,20 +162,22 @@
 #### 1. 封面载体与宿站图床（聊天卡片 vs 播放报文）
 
 **宿站源码核查（只读 `messages.html` 运行时函数）**：
+
 - **聊天卡片（`m__4` → `Mod.demandCard(0, 1, M, W)` → `Mod.img(l)`）**：`media.cover`（`i[3]`）原样写入 `<img class="bgImg" loading="lazy" src="${l}" onerror="this.style.display='none';">`，**不拼接协议前缀**。
 - **播放事件（`&1` → `shareMedia(e)`）与房间歌单（`~` → `Objs.mediaListHolder.function.get`）**：宿站**无条件拼接 `"http"` 前缀**——`shareMedia` 执行 `e[6] = "http" + e[6]`（同时驱动 `#shareMediaAvatar`、播放弹窗、首页浮层 `mediaBoxCover`），`mediaListHolder` 执行 `n = "http" + n[5]`。因此 **非 `http://` / `https://` 协议的封面（`blob:`、`data:`）在播放头像、弹窗与歌单中必然拼坏，无论 `&1` 是否做 `.substring(4)`**。
 
 **真站实测矩阵（含整页重载 `page.reload()`）**：
 
-| 封面载体 | 报文体积（卡 / 播） | WS 与服务端行为 | 聊天卡片 `<img>`（当次 `div.msgholderBox`） | 聊天卡片 `<img>`（整页重载后） | `#shareMediaAvatar <img>`（当次） | `#shareMediaAvatar <img>`（整页重载后） |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 常规 HTTPS（`r.iirose.com/.../5918-8B.png`，`&1` 截前 4 字符） | 122 B / 285 B | `readyState=1`，无截断无断线 | `626×626` 正常 | `626×626` 正常 | `626×626` 正常（`https://r.iirose.com/...`） | 未作末条单测重载（重载末条为下述 `data:` 项；按 `shareMedia` 同当次） |
-| `blob:`（同源 `URL.createObjectURL`，`&1` 含/不含 `sub4`） | 141 B / 304–309 B | `readyState=1`，服务端原样回显 60 字符 | 卡片原样写入 `src="blob:..."`（因 `Mod.img` 默认 `loading="lazy"` 且 `msgholderDisplay` 隐藏未触发懒加载，实测 `0×0`）；同文档独立 `Image` 可解码 `64×64`，仅限发件人当次页、**同房他人必破** | **破图**（`0×0`，触发 `onerror` → `display:none`） | **破图**（含 `sub4` → `http:https://iirose.com/...`；不含 `sub4` → `httpblob:https://iirose.com/...`，`0×0`） | 未作末条单测重载（`blob:` 重载即失效且协议前缀已拼坏） |
-| `data:image/webp;base64` ~5 KiB（5,215–5,251 字符，`&1` 含/不含 `sub4`） | 5,331 B / 5,494–5,499 B | `readyState=1`，无断线无风控、**无截断** | **`64×64` 正常显示**（`complete=true`，`srcLen=5215`） | **`64×64` 正常显示**（`complete=true`，`srcLen=5251` 完整保留） | **破图**（含 `sub4` → `http:image/webp;base64,...`；不含 `sub4` → `httpdata:image/webp;base64,...`，`0×0`） | 含 `sub4` 作为末条实测**破图**（`http:image/webp;base64,...`，`srcLen=5251`，`0×0`）；不含 `sub4` 未作末条单测重载 |
-| `data:image/webp;base64` ~20 KiB（22,011–22,023 字符，`&1` 不含 `sub4`） | 22,105 B / 22,272 B | `readyState=1`，无断线无风控、**无截断** | **`144×144` 正常显示**（`complete=true`，`srcLen=22011`） | **`144×144` 正常显示**（`complete=true`，`srcLen=22023` 完整保留） | **破图**（`httpdata:image/webp;base64,...`，`srcLen=22015`，`0×0`） | 未作末条单测重载（同 50 KiB `raw` 重载实测） |
-| `data:image/webp;base64` ~50 KiB（51,327–51,363 字符，`&1` 不含 `sub4`） | 51,445 B / 51,612 B | `readyState=1`，无断线无风控、**无截断**（宿站 `SocketInit` >256 B 自动 gzip） | **`224×224` 正常显示**（`complete=true`，`srcLen=51327`） | **`224×224` 正常显示**（`complete=true`，`srcLen=51363` 完整保留） | **破图**（`httpdata:image/webp;base64,...`，`srcLen=51331`，`0×0`） | 作为末条实测**破图**（`httpdata:image/webp;base64,...`，`srcLen=51331`，`0×0`） |
+| 封面载体                                                                 | 报文体积（卡 / 播）     | WS 与服务端行为                                                                | 聊天卡片 `<img>`（当次 `div.msgholderBox`）                                                                                                                                                   | 聊天卡片 `<img>`（整页重载后）                                     | `#shareMediaAvatar <img>`（当次）                                                                             | `#shareMediaAvatar <img>`（整页重载后）                                                                            |
+| :----------------------------------------------------------------------- | :---------------------- | :----------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------- |
+| 常规 HTTPS（`r.iirose.com/.../5918-8B.png`，`&1` 截前 4 字符）           | 122 B / 285 B           | `readyState=1`，无截断无断线                                                   | `626×626` 正常                                                                                                                                                                                | `626×626` 正常                                                     | `626×626` 正常（`https://r.iirose.com/...`）                                                                  | 未作末条单测重载（重载末条为下述 `data:` 项；按 `shareMedia` 同当次）                                              |
+| `blob:`（同源 `URL.createObjectURL`，`&1` 含/不含 `sub4`）               | 141 B / 304–309 B       | `readyState=1`，服务端原样回显 60 字符                                         | 卡片原样写入 `src="blob:..."`（因 `Mod.img` 默认 `loading="lazy"` 且 `msgholderDisplay` 隐藏未触发懒加载，实测 `0×0`）；同文档独立 `Image` 可解码 `64×64`，仅限发件人当次页、**同房他人必破** | **破图**（`0×0`，触发 `onerror` → `display:none`）                 | **破图**（含 `sub4` → `http:https://iirose.com/...`；不含 `sub4` → `httpblob:https://iirose.com/...`，`0×0`） | 未作末条单测重载（`blob:` 重载即失效且协议前缀已拼坏）                                                             |
+| `data:image/webp;base64` ~5 KiB（5,215–5,251 字符，`&1` 含/不含 `sub4`） | 5,331 B / 5,494–5,499 B | `readyState=1`，无断线无风控、**无截断**                                       | **`64×64` 正常显示**（`complete=true`，`srcLen=5215`）                                                                                                                                        | **`64×64` 正常显示**（`complete=true`，`srcLen=5251` 完整保留）    | **破图**（含 `sub4` → `http:image/webp;base64,...`；不含 `sub4` → `httpdata:image/webp;base64,...`，`0×0`）   | 含 `sub4` 作为末条实测**破图**（`http:image/webp;base64,...`，`srcLen=5251`，`0×0`）；不含 `sub4` 未作末条单测重载 |
+| `data:image/webp;base64` ~20 KiB（22,011–22,023 字符，`&1` 不含 `sub4`） | 22,105 B / 22,272 B     | `readyState=1`，无断线无风控、**无截断**                                       | **`144×144` 正常显示**（`complete=true`，`srcLen=22011`）                                                                                                                                     | **`144×144` 正常显示**（`complete=true`，`srcLen=22023` 完整保留） | **破图**（`httpdata:image/webp;base64,...`，`srcLen=22015`，`0×0`）                                           | 未作末条单测重载（同 50 KiB `raw` 重载实测）                                                                       |
+| `data:image/webp;base64` ~50 KiB（51,327–51,363 字符，`&1` 不含 `sub4`） | 51,445 B / 51,612 B     | `readyState=1`，无断线无风控、**无截断**（宿站 `SocketInit` >256 B 自动 gzip） | **`224×224` 正常显示**（`complete=true`，`srcLen=51327`）                                                                                                                                     | **`224×224` 正常显示**（`complete=true`，`srcLen=51363` 完整保留） | **破图**（`httpdata:image/webp;base64,...`，`srcLen=51331`，`0×0`）                                           | 作为末条实测**破图**（`httpdata:image/webp;base64,...`，`srcLen=51331`，`0×0`）                                    |
 
 **宿站既有图床只读调研（未发真实上传请求）**：
+
 - 页面已暴露聊天传图能力：`Utils.uploadImg(blob, cb)` → `POST https://f.iirose.com/lib/php/system/file_upload.php`（`FormData`：`i = uid`、`f[] = Blob`），返回后缀拼 `Constant.URL.uploadedPrefixImg`（`http://r.iirose.com/`，亦支持 `https://`）；上限 `Constant.Assets.uploadSizeLimitImg = 20,971,008`（约 20 MB），支持 `jpg/jpeg/png/gif/bmp/webp/jfif/apng/avif`；另提供 `Utils.service.uploadUrlImg`（经 `f.iirose.com/lib/php/function/loadImgEdit.php` 转存）。
 - **结论与已拍板路线（2026-11-25 维护者选定路线 A）**：
   - **`blob:` 明确不可行**（跨端必破、重载必破、播放侧必破）。
@@ -185,24 +190,24 @@
 - **音频内嵌封面（纯前端零依赖 `Range: bytes=0-262143`，≤ 256 KB，实测 4/4 成功，解析耗时 < 0.5 ms）**：
   - **测试环境与 CORS 说明**：下表「直连耗时（SG）」采自无 CORS 限制的 Node 脚本；在真实浏览器 `https://iirose.com` 源内发起直连 `Range` 请求受源站 `Access-Control-Allow-Origin` 约束，无 CORS 源必须回退腾讯 SCF 代理（下表 `480–4,036 ms`，且依赖 Entry 2 的响应字节上限截断保护）。
 
-| 样本类型 | 内嵌封面 | Node 直连耗时（SG，无 CORS 约束） | 经腾讯 SCF HK | 经腾讯 SCF GZ | 备注 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| MP3（ID3v2.3 `APIC`） | 98 KB JPEG | 19 ms（解析 0.35 ms） | 642 ms | 4,036 ms | 头部 256 KB 一次命中 |
-| M4A（ISO BMFF `covr` #1） | 98 KB JPEG | 19 ms（解析 0.42 ms） | 618 ms | 1,467 ms | `moov` 在头一次命中；若 `moov` 在尾需补读尾部 Range |
-| M4A（`id4.m4a` `covr` #2） | 196 KB JPEG | 6 ms（解析 0.02 ms） | 545 ms | 1,389 ms | 同上 |
-| FLAC（`PICTURE` 500×500） | 98 KB JPEG | 4 ms（解析 0.28 ms） | 480 ms | 1,367 ms | 头部 256 KB 一次命中 |
+| 样本类型                   | 内嵌封面    | Node 直连耗时（SG，无 CORS 约束） | 经腾讯 SCF HK | 经腾讯 SCF GZ | 备注                                                |
+| :------------------------- | :---------- | :-------------------------------- | :------------ | :------------ | :-------------------------------------------------- |
+| MP3（ID3v2.3 `APIC`）      | 98 KB JPEG  | 19 ms（解析 0.35 ms）             | 642 ms        | 4,036 ms      | 头部 256 KB 一次命中                                |
+| M4A（ISO BMFF `covr` #1）  | 98 KB JPEG  | 19 ms（解析 0.42 ms）             | 618 ms        | 1,467 ms      | `moov` 在头一次命中；若 `moov` 在尾需补读尾部 Range |
+| M4A（`id4.m4a` `covr` #2） | 196 KB JPEG | 6 ms（解析 0.02 ms）              | 545 ms        | 1,389 ms      | 同上                                                |
+| FLAC（`PICTURE` 500×500）  | 98 KB JPEG  | 4 ms（解析 0.28 ms）              | 480 ms        | 1,367 ms      | 头部 256 KB 一次命中                                |
 
 - **视频抽帧（`https://iirose.com` 真实 Chromium 源内，缩至 ≤ 320px 宽，`image/webp` q=0.75）**：
 
-| 场景 | 状态 | 加载 / 总耗时 | 源尺寸 → 输出 | WebP DataURL 传输大小 / 解码体积 | 限制与备注 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| MP4 有 CORS（`frag_bunny.mp4`，`crossOrigin="anonymous"`） | 成功 | 807 ms / 820 ms | 640×360 → 320×180 | 15,819 字符（传输 ~15.4 KiB / 解码 ~11.6 KiB） | 需源站允许 CORS |
-| MP4 无 CORS（`test-videos.co.uk`，`crossOrigin="anonymous"`） | 失败 | 198 ms | — | — | `MediaError code=4`（CORS 阻断） |
-| MP4 无 CORS（不设 `crossOrigin`） | 失败 | 46 ms / 47 ms | 640×360 | — | 画布污染：`SecurityError: Tainted canvases may not be exported` |
-| MP4 无 CORS 经腾讯 SCF GZ 代理 + `crossOrigin="anonymous"` | 成功 | 3,050 ms / 3,058 ms | 640×360 → 320×180 | 18,323 字符（传输 ~17.9 KiB / 解码 ~13.4 KiB） | **不推荐用于大 MP4**：慢（~3s）且易触发 SCF 响应体上限 |
-| WebM 有 CORS（`big-buck-bunny_trailer-short.vp8.webm`） | 成功 | 350 ms / 353 ms | 640×360 → 320×180 | 895 字符（传输 ~0.9 KiB，首帧偏暗） | 实际使用建议 seek 至 1–2s 避开黑场首帧 |
-| HLS VOD 有 CORS（`test-streams.mux.dev/.../x36xhzz.m3u8`，借宿站 `Init.hls()` + `new Hls()`） | 成功 | 166 ms / 174 ms | 1280×720 → 320×180 | 895 字符（传输 ~0.9 KiB，首帧偏暗） | 复用宿站内置 `Hls` 零依赖，要求 m3u8 及 `.ts` 分片均带 CORS |
-| HLS 直播有 CORS（Mux 直播流，借宿站 `new Hls()`） | 成功 | 2,688 ms / 2,699 ms | 1280×720 → 320×180 | 13,503 字符（传输 ~13.2 KiB / 解码 ~9.9 KiB） | 直播拉首个分片约 2.7s（另一路 Akamai 测试流因上游子列表 404 失败） |
+| 场景                                                                                          | 状态 | 加载 / 总耗时       | 源尺寸 → 输出      | WebP DataURL 传输大小 / 解码体积               | 限制与备注                                                         |
+| :-------------------------------------------------------------------------------------------- | :--- | :------------------ | :----------------- | :--------------------------------------------- | :----------------------------------------------------------------- |
+| MP4 有 CORS（`frag_bunny.mp4`，`crossOrigin="anonymous"`）                                    | 成功 | 807 ms / 820 ms     | 640×360 → 320×180  | 15,819 字符（传输 ~15.4 KiB / 解码 ~11.6 KiB） | 需源站允许 CORS                                                    |
+| MP4 无 CORS（`test-videos.co.uk`，`crossOrigin="anonymous"`）                                 | 失败 | 198 ms              | —                  | —                                              | `MediaError code=4`（CORS 阻断）                                   |
+| MP4 无 CORS（不设 `crossOrigin`）                                                             | 失败 | 46 ms / 47 ms       | 640×360            | —                                              | 画布污染：`SecurityError: Tainted canvases may not be exported`    |
+| MP4 无 CORS 经腾讯 SCF GZ 代理 + `crossOrigin="anonymous"`                                    | 成功 | 3,050 ms / 3,058 ms | 640×360 → 320×180  | 18,323 字符（传输 ~17.9 KiB / 解码 ~13.4 KiB） | **不推荐用于大 MP4**：慢（~3s）且易触发 SCF 响应体上限             |
+| WebM 有 CORS（`big-buck-bunny_trailer-short.vp8.webm`）                                       | 成功 | 350 ms / 353 ms     | 640×360 → 320×180  | 895 字符（传输 ~0.9 KiB，首帧偏暗）            | 实际使用建议 seek 至 1–2s 避开黑场首帧                             |
+| HLS VOD 有 CORS（`test-streams.mux.dev/.../x36xhzz.m3u8`，借宿站 `Init.hls()` + `new Hls()`） | 成功 | 166 ms / 174 ms     | 1280×720 → 320×180 | 895 字符（传输 ~0.9 KiB，首帧偏暗）            | 复用宿站内置 `Hls` 零依赖，要求 m3u8 及 `.ts` 分片均带 CORS        |
+| HLS 直播有 CORS（Mux 直播流，借宿站 `new Hls()`）                                             | 成功 | 2,688 ms / 2,699 ms | 1280×720 → 320×180 | 13,503 字符（传输 ~13.2 KiB / 解码 ~9.9 KiB）  | 直播拉首个分片约 2.7s（另一路 Akamai 测试流因上游子列表 404 失败） |
 
 #### 3. 双 CORS 代理能力实测与 Entry 2（13.2）改造清单
 
@@ -210,13 +215,13 @@
   - **两节点已完全失效**：raw-path、当前 `UrlExtractor.ts` 拼接的 `encodeURIComponent` 路径、`?url=`，以及 `HEAD` / `Range` / `GET` 全部返回 **`400 Bad Request`**（`{"ErrorCode":"InvalidArgument","ErrorMessage":"Subdomain 'cors-anywhere-cwimzudkuk' is invalid"}`）。仅 `OPTIONS` 由 FC 网关回 `204`，实际请求均不可用。
 - **腾讯 SCF（`cloud/cors-anywhere/app.js`：`ap-guangzhou` vs `ap-hongkong`）逐项实测（Node 原始头 + Chromium `https://iirose.com` 实测）**：
 
-| 能力项 | 腾讯 SCF 广州（`ap-guangzhou`） | 腾讯 SCF 香港（`ap-hongkong`） | 根因与问题 |
-| :--- | :--- | :--- | :--- |
-| `HEAD`（MP4 / CD） | `200`（浏览器可读 `Content-Type`），**`content-length: 0`**（真实 991,017 B 丢失） | `200`（浏览器可读 `Content-Type`），**`content-length: 0`** | `HEAD` 属 CORS 简单方法不发预检；但 `app.js:113-123` 虽在 `res.writeHead` 提交了上游 `content-length`，**腾讯 SCF 函数 URL 网关会按空响应体把 `HEAD` 的 `Content-Length` 改写为 `0`**；另响应 `Allow-Methods` 缺 `HEAD` |
-| `OPTIONS` 预检（`HEAD` / `GET+Range`） | **`204`**（SCF 网关拦截：`ACAO: https://iirose.com`, `ACAM: *`, `ACAH: *`） | **`405 Not Allowed`**（透传上游 nginx 返回 405） | **两节点控制台网关配置漂移**；`app.js` 本身未处理 `OPTIONS`，一旦走香港节点且触发非简单预检必挂 |
-| `Range: bytes=0-0` / `0-65535` | **`206`**（1 B / 65,536 B），浏览器 JS **可读** `Content-Range` | **`206`**（1 B / 65,536 B），但浏览器 JS **`Content-Range` 为 `null`** | 单段 `Range` 为简单头不发预检，但香港 `Expose-Headers` 仅 `X-Proxy-Set-Cookie`（广州由网关覆写为 `*`） |
-| `Content-Disposition` 暴露 | 浏览器 JS **可读**；⚠️ 上游无该头时网关会注入裸 `content-disposition: attachment` | 浏览器 JS **`null`（被隐藏）**（原始 HTTP 头存在但未进 `Expose-Headers`） | `app.js` L118 硬编码 `Access-Control-Expose-Headers: X-Proxy-Set-Cookie` |
-| 上游无视 `Range` 回 `200 OK`（256 KB 样本） | `200`，**完整缓冲并返回全量 262,144 B**（4,001 ms） | `200`，**完整缓冲并返回全量 262,144 B**（1,259 ms） | `app.js` `Buffer.concat` 无字节上限；另测 8.9 MB MP3 经 SCF 代理直接失败（触发函数响应体上限/超时） |
+| 能力项                                      | 腾讯 SCF 广州（`ap-guangzhou`）                                                    | 腾讯 SCF 香港（`ap-hongkong`）                                            | 根因与问题                                                                                                                                                                                                              |
+| :------------------------------------------ | :--------------------------------------------------------------------------------- | :------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HEAD`（MP4 / CD）                          | `200`（浏览器可读 `Content-Type`），**`content-length: 0`**（真实 991,017 B 丢失） | `200`（浏览器可读 `Content-Type`），**`content-length: 0`**               | `HEAD` 属 CORS 简单方法不发预检；但 `app.js:113-123` 虽在 `res.writeHead` 提交了上游 `content-length`，**腾讯 SCF 函数 URL 网关会按空响应体把 `HEAD` 的 `Content-Length` 改写为 `0`**；另响应 `Allow-Methods` 缺 `HEAD` |
+| `OPTIONS` 预检（`HEAD` / `GET+Range`）      | **`204`**（SCF 网关拦截：`ACAO: https://iirose.com`, `ACAM: *`, `ACAH: *`）        | **`405 Not Allowed`**（透传上游 nginx 返回 405）                          | **两节点控制台网关配置漂移**；`app.js` 本身未处理 `OPTIONS`，一旦走香港节点且触发非简单预检必挂                                                                                                                         |
+| `Range: bytes=0-0` / `0-65535`              | **`206`**（1 B / 65,536 B），浏览器 JS **可读** `Content-Range`                    | **`206`**（1 B / 65,536 B），但浏览器 JS **`Content-Range` 为 `null`**    | 单段 `Range` 为简单头不发预检，但香港 `Expose-Headers` 仅 `X-Proxy-Set-Cookie`（广州由网关覆写为 `*`）                                                                                                                  |
+| `Content-Disposition` 暴露                  | 浏览器 JS **可读**；⚠️ 上游无该头时网关会注入裸 `content-disposition: attachment`  | 浏览器 JS **`null`（被隐藏）**（原始 HTTP 头存在但未进 `Expose-Headers`） | `app.js` L118 硬编码 `Access-Control-Expose-Headers: X-Proxy-Set-Cookie`                                                                                                                                                |
+| 上游无视 `Range` 回 `200 OK`（256 KB 样本） | `200`，**完整缓冲并返回全量 262,144 B**（4,001 ms）                                | `200`，**完整缓冲并返回全量 262,144 B**（1,259 ms）                       | `app.js` `Buffer.concat` 无字节上限；另测 8.9 MB MP3 经 SCF 代理直接失败（触发函数响应体上限/超时）                                                                                                                     |
 
 - **Entry 2（13.2）改造清单（明确必须修改并双节点部署）**：
   1. **废除死域名路由**：`Environment.ts` 将 CN / Global 代理切换为有效腾讯 SCF（`ap-guangzhou` / `ap-hongkong`，带 `/proxy?url=`）；`UrlExtractor.getCorsUrl()` 统一使用该有效代理（不再拼接坏路径）。
@@ -230,11 +235,13 @@
 #### 4. 宿站播放器分发、格式边界、无扩展名与 6 小时直播时长
 
 **宿站播放分发实核（只读 `shareMedia` / `Utils.createJsPlayer` / `Utils.getUrlFileType` / `Utils.mediaType`）**：
+
 - `scriptLoader` 仅内置 **`hls.js`** 与 **`flv.js`**，**无 `dash.js` / `shaka`**。
 - `Utils.getUrlFileType(url)` 优先识别宿站原生 **`#ext=.xxx`**（否则对 `url.split("?")[0].split("#")[0]` 取后缀，**因此 `#.m3u8` 会被剥离失效**）；命中 `"m3u8"` 调 `hls.js`，命中 `"flv"` 调 `flv.js`，其余走原生 `<video>`/`<audio>`。
 - 视频分享房中 `Utils.mediaType(url)` 按 `mediaTypeExtAudio`（`/#ext=\.(mp3|wma|wav|m4a|ogg|acc|aac|ape|flac|weba)$/i`）或 `mediaTypeAudio`（不含 `.opus` / `.oga`）分流；未命中者全部落入 `<video>` 并触发影院黑屏视窗。
 
 **真站 `&1` 播放与无扩展名实测摘要**（详见 §2 状态列）：
+
 - **视频**：`.mp4`（640×360，300 帧）、`.webm`（640×360，92 帧）、`.m4v`（640×360，178 帧）、`.mov`（H.264，640×360，178 帧）、`.m3u8`（`hasHls=true`，1280×720，330 帧）全部确认起播；`.flv` 走 `flv.js`（`hasFlv=true`），**有 CORS 源正常出画（1920×1080，58 帧），无 CORS 源 `readyState=0` 失败**；`.mkv` 在 Chromium 对 H.264/VP8 可出画（640×360 / 1024×576），但受编码与 Safari 限制属有条件支持；`.mpd` 立即 **`MediaError code=4`** 明确排除。
 - **音频**：`.aac`（`<audio>` `t=3.24→5.44`）、`.weba`（有效 WebM/Opus 音频，`<audio>` `t=1.85→3.85`）确认支持；`.opus`（1.01s）与 `.oga`（`t=3.41→5.61`）均可解码，但因不在宿站 `mediaTypeAudio` 中，视频房直发会落入 `<video>` 弹黑框，**必须追加 `#ext=.ogg`** 才准确走 `<audio>`。
 - **无扩展名直链（服务端原样保留 `#...` 片段）**：
@@ -244,12 +251,14 @@
   - **下游交接约定（Entry 2）**：对无扩展名直链以及 `.opus`/`.oga`，当原 URL 不含 `#` 时，按探测到的实际类型追加宿站原生尾缀：HLS → `#ext=.m3u8`（实测确认，**要求源站 CORS**），FLV → `#ext=.flv`（仅按 `getUrlFileType` 推论、未真站实测，且同样**要求源站 CORS**），音频（含 `.opus`/`.oga`）→ `#ext=.mp3` / `#ext=.ogg`（不再使用原先猜测的 `#.mp3` / `#.m3u8`）。
 
 **6 小时（`21600s`）直播流时长实测与注意事项**：
+
 - **表现**：服务端原样接受 `d: 21600`（无截断），客户端进度栏正常显示 `0:04/6:00:00` → `7:07/6:00:00`（`Utils.timeFormater(21600) === "6:00:00"`），进度条正常递增。
 - **队列阻塞实证**：直播流播放期间紧接点播 10s 普通 MP4（`SPIKE-FOLLOWUP-AFTER-6H`），**后续点播不会抢占，而是被服务端排入房间歌单队尾**（`socket.send("%")` 查得 `~10>SPIKE-FOLLOWUP-AFTER-6H...`，前台持续停留在 6 小时直播流超 7 分钟未切走）。
 - **解除方式**：点播者在公屏发宿站原生 `cut` / `cut all` 后服务端立即广播 `","` 切除直播流并释放队列；非点播者需 3 人投票切歌。
 - **交接与锁定决策（2026-11-25）**：6 小时（`21600s`）与 12 小时在宿站服务端排队机制上一致（占房上限减半）；维护者确认维持 **6 小时上限**，由 Entry 3 在副标题明确标注「直播 · {主域名}」提醒房友按需 `cut`。
 
 #### 5. 下游交接边界总览（含 2026-11-25 路线 A 重切）
+
 - **Entry 2（13.2，已完成）**：已切离阿里云 FC，修复并双节点部署 `cloud/cors-anywhere/app.js`（`OPTIONS` 短路、透出 `X-Proxy-Content-Length`、`Expose-Headers` 补齐、200 全量缓冲上限保护）；已更新 `UrlExtractor` 扩展名正则（新增 `.m4v`/`.opus`/`.oga`，后续并按 §2.3 拦截全部不支持的媒体扩展名与 MIME），实现无扩展名探测及 `#ext=.xxx` 尾缀补齐（含对 `.opus`/`.oga` 发 `&1` 时追加 `#ext=.ogg`）。
 - **Entry 3（13.3，已完成）**：`Content-Disposition` 文本元数据解析已忽略 SCF 函数 URL 网关注入的裸 `attachment`（无 `filename`/`filename*`）；直播流副标题统一标注「直播 · {主域名}」。
 - **Entry 4（13.4，已完成）**：二进制容器头部 `Range`（≤ 256 KB）解析已落地，并向 Entry 7 暴露 MP3（`APIC`）/ M4A（`covr`）/ FLAC（`PICTURE`）内嵌封面字节钩子。

@@ -879,7 +879,9 @@ describe("cloud/cors-anywhere/app.js", () => {
       expect(noLoc.status).toBe(302);
       expect(noLoc.body.toString("utf8")).toBe("no-location-body");
       expect(noLoc.headers.location).toBeUndefined();
-      expect(noLoc.headers["x-final-url"]).toBe(`${baseA}/redirect-no-location`);
+      expect(noLoc.headers["x-final-url"]).toBe(
+        `${baseA}/redirect-no-location`,
+      );
       expect(seenPaths()).toEqual(["A/redirect-no-location"]);
     });
   });

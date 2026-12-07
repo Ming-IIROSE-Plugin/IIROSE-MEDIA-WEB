@@ -41,10 +41,10 @@ python3 scripts/deploy_function_package.py --name Cors-Anywhere --region ap-guan
 
 B 站 `x/web-interface/view`（点播取详情）在**未登录 + 浏览器 UA** 下返回 412，与代理代码无关：
 
-| 请求头的 UA | view | search | passport/nav/spi |
-|---|---|---|---|
-| `curl/8.x` 或空 | 200 | 200 | 正常 |
-| 浏览器 UA（含补齐 Sec-Fetch-* 指纹头） | **412** | 200 | 正常 |
+| 请求头的 UA                            | view    | search | passport/nav/spi |
+| -------------------------------------- | ------- | ------ | ---------------- |
+| `curl/8.x` 或空                        | 200     | 200    | 正常             |
+| 浏览器 UA（含补齐 Sec-Fetch-* 指纹头） | **412** | 200    | 正常             |
 
 也就是说 B 站按 UA 分流：浏览器 UA 的请求要求带有效 buvid/cookie，否则判爬虫。登录态下正常（维护者确认）。
 

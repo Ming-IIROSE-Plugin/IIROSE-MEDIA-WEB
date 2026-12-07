@@ -390,9 +390,12 @@ async function handleRequest(req, res, policy) {
     // ================= request =================
     const handleResponse = (proxyRes, upstreamReq, finalUrl) => {
       const statusCode = proxyRes.statusCode || 500;
-      const noBody = method === "HEAD" || statusCode === 204 || statusCode === 304;
+      const noBody =
+        method === "HEAD" || statusCode === 204 || statusCode === 304;
       const upstreamContentLengthRaw = proxyRes.headers["content-length"];
-      const upstreamContentLength = parseContentLength(upstreamContentLengthRaw);
+      const upstreamContentLength = parseContentLength(
+        upstreamContentLengthRaw,
+      );
       const byteLimit = noBody
         ? null
         : requestedMaxBytes !== null
