@@ -1361,6 +1361,8 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
   const CORS_NOTICE = "源站未开放跨域，房间里播不了";
   const GONE_404 = "直链已失效（404）";
   const GONE_410 = "直链已失效（410）";
+  const INVALID_NOTICE = "直链内容异常，房间里播不了";
+  const UNREADABLE_NOTICE = "直链读取失败，房间里播不了";
   const TIMEOUT_NOTICE = "直链媒体探测超时，请检查链接有效性";
   const HEAD_RANGE = `bytes=0-${256 * 1024 - 1}`;
   /** 62.4 + 63.3 = 125.7 秒，取整 126 */
@@ -1784,7 +1786,7 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
     });
   });
 
-  describe("显式 HLS / FLV 失效 →「直链已失效（状态码）」，同时没开跨域时只提示失效", () => {
+  describe("显式 HLS / FLV 失效 →「直链已失效（状态码）」，仅直连确认；经代理的 geo-404 按读不到拦下", () => {
     it("显式 .m3u8 直连 404 / 410：不再经代理", async () => {
       for (const [status, notice] of [
         [404, GONE_404],
@@ -1799,15 +1801,15 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       }
     });
 
-    it("显式 .m3u8「直连被拦、代理 404」：只提示失效", async () => {
+    it("显式 .m3u8「直连被拦、代理 404」：geo-404 不再误判失效，按读不到拦下", async () => {
       const url = "https://no-cors.example.com/vod/missing.m3u8";
       net.direct(url, "blocked");
       net.proxy(url, { status: 404, body: "not found" });
 
-      expectBlocked(await at(url), GONE_404);
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
     });
 
-    it("主列表没开跨域（代理读到）、子列表 410：只提示失效", async () => {
+    it("主列表没开跨域（代理读到）、子列表直连 410：直连确认仍只提示失效", async () => {
       const master = "https://no-cors.example.com/hls/master.m3u8";
       net.direct(master, "blocked");
       net.proxy(master, { status: 200, body: masterTo("720p/index.m3u8") });
@@ -1818,7 +1820,7 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       expectBlocked(await at(master), GONE_410);
     });
 
-    it("显式 .flv：直连 404，或直连被拦后代理 410；都不跑 <video>", async () => {
+    it("显式 .flv：直连 404 判失效；直连被拦后代理 410 是 geo-404，按读不到拦下；都不跑 <video>", async () => {
       const url = "https://media.example.org/live/ended.flv";
 
       net.direct(url, { status: 404 });
@@ -1828,14 +1830,14 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       fresh();
       net.direct(url, "blocked");
       net.proxy(url, { status: 410 });
-      expectBlocked(await at(url), GONE_410);
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
       expect(net.requests).toHaveLength(2);
       expect(videoProbeSpy).not.toHaveBeenCalled();
       expect(media.created).toEqual([]);
     });
   });
 
-  describe("带扩展名容器的头读拿到 404 / 410（直连或经代理）→ 提示失效，括号里写实际状态码", () => {
+  describe("带扩展名容器的头读拿到直连确认的 404 / 410 → 提示失效，括号里写实际状态码", () => {
     it(".mp3 头读直连 404", async () => {
       const url = "https://cdn.example.com/music/song.mp3";
       net.direct(url, { status: 404 });
@@ -1846,12 +1848,14 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       ]);
     });
 
-    it(".mp4 头读直连被拦、经代理 410", async () => {
+    it(".mp4 头读直连被拦、经代理 410（geo-404）：不误报失效，照常发出且时长取探测值", async () => {
       const url = "https://cdn.example.com/video/clip.mp4";
+      media.durations.set(url, 240);
       net.direct(url, "blocked");
       net.proxy(url, { status: 410 });
 
-      expectBlocked(await at(url), GONE_410);
+      const { event } = expectSent(await at(url));
+      expect(event).toMatchObject({ n: "clip", d: 240 });
       expect(net.requests[1]).toMatchObject({
         route: "proxy",
         range: HEAD_RANGE,
@@ -1927,23 +1931,25 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
     });
   });
 
-  describe("其他读不到 → 照现在的规则发出（读不到的时长按 0），不提示", () => {
-    it("显式 .m3u8 直连拿到 401 / 403 / 500（跨域是开的），代理也 403：发出、d 为 0", async () => {
+  describe("读不到 → 拦下「直链读取失败」；401 / 403 等非 2xx 状态照发的 13.9 例外", () => {
+    it("显式 .m3u8 直连拿到 401 / 403 / 500（跨域是开的），代理也 403：双读不到，拦下", async () => {
       for (const status of [401, 403, 500]) {
         fresh();
         const url = "https://cdn.example.com/vod/movie.m3u8";
         net.direct(url, { status });
         net.proxy(url, { status: 403 });
 
-        const { card, event } = expectSent(await at(url));
-        expect(card.m, String(status)).toBe(
-          `m__4=1>movie>example.com · HLS>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>`,
-        );
-        expect(event, String(status)).toMatchObject({
-          d: 0,
-          s: "s://cdn.example.com/vod/movie.m3u8",
-        });
+        expectBlocked(await at(url), UNREADABLE_NOTICE, 1);
+        expect(net.requests, String(status)).toHaveLength(2);
       }
+    });
+
+    it("显式 .m3u8 直连 200 但正文不是 m3u8（无媒体标签）：拦下「直链读取失败」", async () => {
+      const url = "https://cdn.example.com/vod/not-a-playlist.m3u8";
+      net.direct(url, { status: 200, body: "<html>index page</html>" });
+
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
+      expect(net.requests).toHaveLength(1);
     });
 
     it("显式 .m3u8 直连 503、代理读到：跨域是开的，照常发出且时长照算", async () => {
@@ -1955,19 +1961,19 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       expect(event).toMatchObject({ d: 126 });
     });
 
-    it("显式 .m3u8 直连被拦、代理 403（含代理拒绝内网地址）或代理也 reject：照发", async () => {
+    it("显式 .m3u8 直连被拦、代理 403（含代理拒绝内网地址）或代理也 reject：读不到，拦下", async () => {
       for (const proxyReply of [{ status: 403 }, "blocked"] as const) {
         fresh();
         const url = "https://10.0.0.8/live/movie.m3u8";
         net.direct(url, "blocked");
         net.proxy(url, proxyReply);
 
-        const { event } = expectSent(await at(url));
-        expect(event, JSON.stringify(proxyReply)).toMatchObject({ d: 0 });
+        expectBlocked(await at(url), UNREADABLE_NOTICE);
+        expect(net.requests, JSON.stringify(proxyReply)).toHaveLength(2);
       }
     });
 
-    it("显式 .flv 直连拿到 401 / 403 / 503：一次请求后照发，不跑 <video>", async () => {
+    it("显式 .flv 直连拿到 401 / 403 / 503：一次请求后照发 d: 0，不跑 <video>", async () => {
       for (const status of [401, 403, 503]) {
         fresh();
         const url = "https://media.example.org/live/concert.flv";
@@ -1983,17 +1989,19 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       }
     });
 
-    it("显式 .flv 直连被拦、代理 403 或代理也 reject：照发", async () => {
-      for (const proxyReply of [{ status: 403 }, "blocked"] as const) {
-        fresh();
-        const url = "https://media.example.org/live/concert.flv";
-        net.direct(url, "blocked");
-        net.proxy(url, proxyReply);
+    it("显式 .flv 直连被拦、代理 403 照发 d: 0；代理也 reject（双拒）按读不到拦下", async () => {
+      const url = "https://media.example.org/live/concert.flv";
+      net.direct(url, "blocked");
+      net.proxy(url, { status: 403 });
+      const { event } = expectSent(await at(url));
+      expect(event).toMatchObject({ d: 0 });
+      expect(net.requests).toHaveLength(2);
 
-        const { event } = expectSent(await at(url));
-        expect(event, JSON.stringify(proxyReply)).toMatchObject({ d: 0 });
-        expect(net.requests, JSON.stringify(proxyReply)).toHaveLength(2);
-      }
+      fresh();
+      net.direct(url, "blocked");
+      net.proxy(url, "blocked");
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
+      expect(net.requests).toHaveLength(2);
     });
 
     it(".mp4 头读直连 403、代理 403：照发", async () => {
@@ -2003,6 +2011,26 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
 
       const { event } = expectSent(await at(url));
       expect(event).toMatchObject({ n: "clip", d: 0 });
+    });
+
+    it("无扩展名、代理 HEAD 判为 HLS：列表直连被拦、代理也读不到 → 拦下「直链读取失败」", async () => {
+      const url = "https://stream.example.com/live/hls-dead";
+      net.proxy(url, (req) =>
+        req.method === "HEAD"
+          ? {
+              status: 200,
+              headers: { "content-type": "application/vnd.apple.mpegurl" },
+            }
+          : { status: 403 },
+      );
+      net.direct(url, "blocked");
+
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
+      expect(net.requests.map((r) => `${r.route} ${r.method}`)).toEqual([
+        "proxy HEAD",
+        "direct GET",
+        "proxy GET",
+      ]);
     });
   });
 
@@ -2018,7 +2046,7 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       expectHandedBack(await at(url), url);
     });
 
-    it("无扩展名 FLV：直连 410，或直连被拦后代理 404", async () => {
+    it("无扩展名 FLV：直连 410 照旧交还宿站；直连被拦后代理 404 是 geo-404，按读不到拦下", async () => {
       const url = "https://media.example.org/live/flv-gone";
       const flvHead = {
         status: 200,
@@ -2034,7 +2062,7 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
         req.method === "HEAD" ? flvHead : { status: 404 },
       );
       net.direct(url, "blocked");
-      expectHandedBack(await at(url), url);
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
       expect(videoProbeSpy).not.toHaveBeenCalled();
     });
 
@@ -2200,52 +2228,6 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
   });
 
   describe("开了跨域的照常发出，报文不变", () => {
-    it("开了跨域的显式 .flv：只发一次直连请求、不跑 <video>，按 d: 0 发出", async () => {
-      const url = "https://media.example.org/live/concert.flv";
-      net.direct(url, {
-        status: 200,
-        body: new Uint8Array([0x46, 0x4c, 0x56]),
-      });
-
-      const { card, event } = expectSent(await at(url));
-      expect(net.requests).toEqual([
-        { route: "direct", target: url, method: "GET" },
-      ]);
-      expect(videoProbeSpy).not.toHaveBeenCalled();
-      expect(media.created).toEqual([]);
-      expect(card.m).toBe(
-        `m__4=1>concert>example.org · FLV>${VIDEO_COVER}>${VIDEO_COLOR}>>1080>>`,
-      );
-      expect(event).toMatchObject({
-        n: "concert",
-        r: "example.org · FLV",
-        d: 0,
-        s: "s://media.example.org/live/concert.flv",
-        o: "s://media.example.org/live/concert.flv",
-      });
-    });
-
-    it("开了跨域的无扩展名 FLV：HEAD 之后只多一次直连，补 #ext=.flv", async () => {
-      const url = "https://media.example.org/live/flv-endpoint";
-      net.proxy(url, {
-        status: 200,
-        headers: { "content-type": "video/x-flv" },
-      });
-      net.direct(url, { status: 200, body: new Uint8Array([0x46]) });
-
-      const { event } = expectSent(await at(url));
-      expect(net.requests.map((r) => `${r.route} ${r.method}`)).toEqual([
-        "proxy HEAD",
-        "direct GET",
-      ]);
-      expect(event).toMatchObject({
-        d: 0,
-        s: "s://media.example.org/live/flv-endpoint#ext=.flv",
-        o: "s://media.example.org/live/flv-endpoint",
-      });
-      expect(videoProbeSpy).not.toHaveBeenCalled();
-    });
-
     it("开了跨域的点播 m3u8：直连读到，照常发出", async () => {
       const url = "https://cdn.example.com/vod/movie.m3u8";
       net.direct(url, { status: 200, body: VOD });
@@ -2392,6 +2374,103 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
         headers: { "content-type": "text/plain; charset=utf-8" },
       });
       expectHandedBack(await at(tsUrl), tsUrl);
+    });
+  });
+
+  describe("FLV 直连 2xx 但开头解不出 FLV → 拦下「直链内容异常，房间里播不了」", () => {
+    it("显式 .flv：直连 200、开头不是 FLV，零点播报文、不跑 <video>、不发卡片", async () => {
+      const url = "https://media.example.org/live/concert.flv";
+      net.direct(url, {
+        status: 200,
+        body: new Uint8Array([0x46, 0x4c, 0x56]),
+      });
+
+      expectBlocked(await at(url), INVALID_NOTICE);
+      expect(net.requests).toEqual([
+        { route: "direct", target: url, method: "GET" },
+      ]);
+      expect(videoProbeSpy).not.toHaveBeenCalled();
+      expect(media.created).toEqual([]);
+    });
+
+    it("无扩展名 FLV：HEAD 判型后直连 200、内容非 FLV，同样拦下（不再发 d: 0 补 #ext=.flv）", async () => {
+      const url = "https://media.example.org/live/flv-endpoint";
+      net.proxy(url, {
+        status: 200,
+        headers: { "content-type": "video/x-flv" },
+      });
+      net.direct(url, { status: 200, body: new Uint8Array([0x30]) });
+
+      expectBlocked(await at(url), INVALID_NOTICE);
+      expect(net.requests.map((r) => `${r.route} ${r.method}`)).toEqual([
+        "proxy HEAD",
+        "direct GET",
+      ]);
+      expect(videoProbeSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("无扩展名直链 HEAD 被拒（429 / 500 / 502 / 503）→ 降级 Range: bytes=0-0 GET", () => {
+    it("HEAD 429 / 502：第二次请求是带 Range 的 GET，判型后照常发出", async () => {
+      for (const status of [429, 502]) {
+        fresh();
+        const url = "https://cdn.example.com/media/rate-limited";
+        media.durations.set(url, 210);
+        net.proxy(url, (req): Reply => {
+          if (req.method === "HEAD") {
+            return { status, headers: { "retry-after": "60" } };
+          }
+          return {
+            status: 206,
+            headers: {
+              "content-type": "audio/aac",
+              "content-range": "bytes 0-0/2048",
+            },
+          };
+        });
+
+        const { event } = expectSent(await at(url));
+        expect(net.requests, String(status)).toEqual([
+          { route: "proxy", target: url, method: "HEAD" },
+          {
+            route: "proxy",
+            target: url,
+            method: "GET",
+            range: "bytes=0-0",
+            maxBytes: "1",
+          },
+        ]);
+        expect(event, String(status)).toMatchObject({ d: 210 });
+      }
+    });
+  });
+
+  describe("直连 m3u8 超 1 MiB → 按读不到拦下「直链读取失败」", () => {
+    it("显式 .m3u8 直连 2xx、content-length 超 1 MiB：读前拒读、零代理请求", async () => {
+      const url = "https://cdn.example.com/vod/huge.m3u8";
+      net.direct(url, {
+        status: 200,
+        body: VOD,
+        headers: { "content-length": String(1024 * 1024 + 1) },
+      });
+
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
+      expect(net.requests).toEqual([
+        { route: "direct", target: url, method: "GET" },
+      ]);
+    });
+
+    it("显式 .m3u8 直连 2xx、无长度声明但实读超 1 MiB：读满即 cancel、不经代理", async () => {
+      const url = "https://cdn.example.com/vod/unbounded.m3u8";
+      net.direct(url, {
+        status: 200,
+        body: new Uint8Array(1024 * 1024 + 4096).fill(0x61),
+      });
+
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
+      expect(net.requests).toEqual([
+        { route: "direct", target: url, method: "GET" },
+      ]);
     });
   });
 });
@@ -3086,18 +3165,68 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       expect(previewVideo?.cleaned, label).toBe(true);
     }
 
-    // 4. FLV 绝不抽帧（不创建 crossOrigin="anonymous" 的 <video>）
+    // 4. FLV 绝不抽帧（不创建 crossOrigin="anonymous" 的 <video>）：直连响应给合法 FLV 头
     {
       vi.restoreAllMocks();
       resetWebpCanvasExportSupportCache();
       const env = setupPreviewEnv();
+      const amfStr = (s: string) => {
+        const b = Array.from(new TextEncoder().encode(s));
+        return [(b.length >> 8) & 0xff, b.length & 0xff, ...b];
+      };
+      const payload: number[] = [
+        0x02,
+        ...amfStr("onMetaData"),
+        0x08,
+        0,
+        0,
+        0,
+        1,
+      ];
+      const buf = new ArrayBuffer(8);
+      new DataView(buf).setFloat64(0, 33.033, false);
+      payload.push(...amfStr("duration"), 0x00, ...new Uint8Array(buf));
+      payload.push(0x00, 0x00, 0x09);
+      const len = payload.length;
+      const flv = new Uint8Array([
+        0x46,
+        0x4c,
+        0x56,
+        0x01,
+        0x05,
+        0,
+        0,
+        0,
+        9,
+        0,
+        0,
+        0,
+        0,
+        18,
+        (len >> 16) & 0xff,
+        (len >> 8) & 0xff,
+        len & 0xff,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        ...payload,
+      ]);
       vi.stubGlobal(
         "fetch",
         vi.fn().mockResolvedValueOnce({
           ok: true,
           status: 200,
           headers: { get: () => null },
-          body: { cancel: vi.fn(async () => {}) },
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(flv);
+              controller.close();
+            },
+          }),
         } as unknown as Response),
       );
 

@@ -2395,7 +2395,7 @@ async function fetchSingleRange(params: {
   requirePartial: boolean;
   preferredTransport?: "direct" | "proxy";
   hintContentLength?: number;
-  /** 拿到 404 / 410 时回调（直连或经代理都算，416 不算）；只有头读传 */
+  /** 拿到 404 / 410 时回调（仅直连确认：经代理拿到的可能是机房出口 geo-404，不判失效；416 不算）；只有头读传 */
   onGone?: (status: 404 | 410) => void;
 }): Promise<RangeFetchResult | undefined> {
   const {
@@ -2436,7 +2436,9 @@ async function fetchSingleRange(params: {
     const status = res.status;
     if (status === 404 || status === 410 || status === 416) {
       res.body?.cancel?.().catch(() => {});
-      if (status !== 416) onGone?.(status);
+      // 仅直连确认的 404 / 410 计入失效：经代理（机房出口 IP）拿到的可能是 geo-404，不回调；
+      // 两条路径都照旧停止后续回退
+      if (status !== 416 && transport === "direct") onGone?.(status);
       return { stopFallback: true };
     }
 

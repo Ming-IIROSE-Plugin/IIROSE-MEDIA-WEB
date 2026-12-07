@@ -79,7 +79,7 @@ function resolveTrustedDuration(
 }
 
 /**
- * 直链在发送前被拦下时给点播者的提示（Entry 9）。三类文案只在这里产出；
+ * 直链在发送前被拦下时给点播者的提示（Entry 9，14.2 扩两类）。五类文案只在这里产出；
  * 失效提示带实际拿到的状态码、不支持格式带格式标识（括号均为全角），是维护者定的例外。
  */
 export function directMediaBlockedMessage(block: DirectMediaBlock): string {
@@ -90,6 +90,12 @@ export function directMediaBlockedMessage(block: DirectMediaBlock): string {
     return block.format
       ? `房间暂不支持播放该格式（${block.format}）`
       : "房间暂不支持播放该媒体格式";
+  }
+  if (block.reason === "invalid") {
+    return "直链内容异常，房间里播不了";
+  }
+  if (block.reason === "unreadable") {
+    return "直链读取失败，房间里播不了";
   }
   return "源站未开放跨域，房间里播不了";
 }
@@ -240,7 +246,7 @@ export class InputPlatformAnalysis {
         return;
       }
 
-      // 房间里播不了（HLS / FLV 源站没开跨域、带扩展名的直链已失效、明确不支持的媒体格式）：不发卡片和 &1，
+      // 房间里播不了（没开跨域、直连确认已失效、读不到、内容非法、明确不支持的格式）：不发卡片和 &1，
       // 也不交还宿站（原文不进聊天），只提示点播者；每次 @ 都提示，不去重
       if (probeResult.blocked) {
         ShowMessage.show(directMediaBlockedMessage(probeResult.blocked));

@@ -40,12 +40,16 @@ export type DirectMediaFormat =
 /**
  * 房间里播不了、要在发送前拦下的原因：
  * - `cors`：HLS / FLV 直连被浏览器拦下、代理读得到，即源站没开跨域，宿站 hls.js / flv.js 读不到；
- * - `gone`：带扩展名的直链读到 404 / 410，已失效；
+ * - `gone`：直连确认读到 404 / 410，已失效（经代理拿到的不算——机房出口 IP 可能 geo-404 误杀可播直链）；
+ * - `unreadable`：直连与代理都读不到（双拒、经代理 404/410、列表无媒体标签、超 1 MiB 上限），照发必是死点播；
+ * - `invalid`：直连 2xx 但内容解不出合法媒体体（如非 FLV 字节），宿站播放器播不了这个响应；
  * - `unsupported`：宿站/浏览器明确不支持的媒体格式（如 MPD / WMA / WMV / AVI 等）。
  */
 export type DirectMediaBlock =
   | { reason: "cors" }
   | { reason: "gone"; status: 404 | 410 }
+  | { reason: "unreadable" }
+  | { reason: "invalid" }
   | { reason: "unsupported"; format?: string };
 
 export interface DirectMediaProbeResult {
@@ -78,7 +82,10 @@ const SHORT_LINK_HOSTS = new Set([
   "www.163cn.tv",
 ]);
 
-const HEAD_FALLBACK_STATUSES = new Set([403, 404, 405, 501]);
+/** 无扩展名直链 HEAD 被这些状态拒绝时，降级为 Range: bytes=0-0 的 GET 探测（429 与 500/502/503 为 2026-12-07 扩充） */
+const HEAD_FALLBACK_STATUSES = new Set([
+  403, 404, 405, 429, 500, 502, 503, 501,
+]);
 
 const UNSUPPORTED_MIME_RULES: ReadonlyArray<readonly [string, string]> = [
   ["dash+xml", "DASH"],
@@ -471,7 +478,8 @@ export class UrlExtractor {
 
   /**
    * FLV 发送前检查：宿站 flv.js 要求源站开跨域，且宿站对 `d: 0` 会立即停播。
-   * 判定顺序：超时 → 失效 → 没开跨域；检查通过时带回直连响应开头解出的时长/直播态（不再额外跑 `<video>` 探测）。
+   * 判定顺序：超时 → 失效（仅 direct 确认）→ 没开跨域 → 读不到（双拒 / 经代理 404）→ 非法体（2xx 解不出 FLV）；
+   * 检查通过时带回直连响应开头解出的时长/直播态（不再额外跑 `<video>` 探测）。
    */
   private static async checkFlvPlayable(
     url: string,
@@ -493,7 +501,8 @@ export class UrlExtractor {
     if (reach.timedOut || options.signal.aborted) {
       return { stop: { isMedia: false, timedOut: true } };
     }
-    if (isGoneStatus(reach.httpStatus)) {
+    // 失效只认直连确认的 404 / 410：经代理（机房出口 IP）拿到的可能是 geo-404，可播直链不能误杀
+    if (isGoneStatus(reach.httpStatus) && reach.statusVia === "direct") {
       // 只有带扩展名的判失效；无扩展名的照旧交还宿站、不提示
       return {
         stop: options.hasExplicitExt
@@ -507,6 +516,14 @@ export class UrlExtractor {
     }
     if (reach.corsBlocked) {
       return { stop: { isMedia: false, blocked: { reason: "cors" } } };
+    }
+    // 读不到：直连与代理都拒绝（flv.js 同样读不到），或经代理拿到 404 / 410（geo-404 不再误判失效）
+    if (reach.unreadable || isGoneStatus(reach.httpStatus)) {
+      return { stop: { isMedia: false, blocked: { reason: "unreadable" } } };
+    }
+    // 直连 2xx 但开头解不出合法 FLV：宿站 flv.js 播不了这个响应，不再按 d: 0 发出
+    if (reach.invalidBody) {
+      return { stop: { isMedia: false, blocked: { reason: "invalid" } } };
     }
     return {
       duration: reach.duration ?? 0,
@@ -579,11 +596,11 @@ export class UrlExtractor {
             signal,
             corsProxy: this.getCorsUrl(),
           });
-          // 判定顺序固定：超时 → 失效 → 没开跨域（既失效又没开跨域时只提示失效）
+          // 判定顺序固定：超时 → 失效（仅 direct 确认）→ 没开跨域 → 读不到（既失效又没开跨域时只提示失效）
           if (meta.timedOut || signal.aborted) {
             return { isMedia: false, timedOut: true };
           }
-          if (isGoneStatus(meta.httpStatus)) {
+          if (isGoneStatus(meta.httpStatus) && meta.statusVia === "direct") {
             return {
               isMedia: false,
               httpStatus: meta.httpStatus,
@@ -592,6 +609,10 @@ export class UrlExtractor {
           }
           if (meta.corsBlocked) {
             return { isMedia: false, blocked: { reason: "cors" } };
+          }
+          // 直连与代理都读不到（双拒、经代理 404/410、列表无媒体标签、超 1 MiB）：照发必是死点播，拦下
+          if (meta.failed) {
+            return { isMedia: false, blocked: { reason: "unreadable" } };
           }
           return {
             isMedia: true,
@@ -639,7 +660,7 @@ export class UrlExtractor {
         };
       }
 
-      // 3. 无扩展名直链：优先 HEAD，遇 403/404/405/501 降级为 Range: bytes=0-0 的 GET
+      // 3. 无扩展名直链：优先 HEAD，遇 403/404/405/429/500/502/503/501 降级为 Range: bytes=0-0 的 GET
       const cors = this.getCorsUrl();
       let response = await fetch(buildCorsProxyUrl(url, cors), {
         method: "HEAD",
@@ -701,12 +722,16 @@ export class UrlExtractor {
         if (meta.timedOut || signal.aborted) {
           return { isMedia: false, timedOut: true };
         }
-        // 无扩展名读到 404 / 410 照旧交还宿站、不提示；只按没开跨域拦下
-        if (isGoneStatus(meta.httpStatus)) {
+        // 无扩展名直连确认的 404 / 410 照旧交还宿站、不提示；经代理拿到的不交还，按读不到拦下
+        if (isGoneStatus(meta.httpStatus) && meta.statusVia === "direct") {
           return { isMedia: false, httpStatus: meta.httpStatus };
         }
         if (meta.corsBlocked) {
           return { isMedia: false, blocked: { reason: "cors" } };
+        }
+        // HEAD 已判型为 m3u8 却读不到列表（双拒、经代理 404/410、无媒体标签、超 1 MiB）：照发必是死点播，拦下
+        if (meta.failed) {
+          return { isMedia: false, blocked: { reason: "unreadable" } };
         }
         return {
           isMedia: true,

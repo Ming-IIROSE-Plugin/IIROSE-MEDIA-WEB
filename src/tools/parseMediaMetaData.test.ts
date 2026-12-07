@@ -310,7 +310,7 @@ describe("ParseMediaMetaData", () => {
     }
   });
 
-  it("M3U8 明确返回 404/410 时透出 httpStatus 且不走无效代理重试", async () => {
+  it("M3U8 明确返回 404/410 时透出 httpStatus（statusVia: direct，直连确认才可判失效）且不走无效代理重试", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(textResponse("gone", 404));
     vi.stubGlobal("fetch", fetchMock);
 
@@ -319,6 +319,7 @@ describe("ParseMediaMetaData", () => {
     );
     expect(res.duration).toBe(0);
     expect(res.httpStatus).toBe(404);
+    expect(res.statusVia).toBe("direct");
     expect(res.failed).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -516,7 +517,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
-    it("直连被拦、代理回 403（含代理拒绝内网地址）或 reject：读不到，不带 corsBlocked", async () => {
+    it("直连被拦、代理回 403（含代理拒绝内网地址）或 reject：读不到，不带 corsBlocked，状态码标经代理", async () => {
       vi.stubGlobal(
         "fetch",
         vi
@@ -532,6 +533,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         isLive: false,
         timedOut: false,
         httpStatus: 403,
+        statusVia: "proxy",
         failed: true,
       });
 
@@ -554,7 +556,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       });
     });
 
-    it("直连被拦、代理回 404 / 410：带回状态码，不带 corsBlocked", async () => {
+    it("直连被拦、代理回 404 / 410：带回状态码与 statusVia: proxy（仅 direct 确认才可判失效），不带 corsBlocked", async () => {
       for (const status of [404, 410]) {
         vi.stubGlobal(
           "fetch",
@@ -567,6 +569,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
           "https://no-cors.example.com/gone.m3u8",
         );
         expect(res.httpStatus, String(status)).toBe(status);
+        expect(res.statusVia, String(status)).toBe("proxy");
         expect(res.corsBlocked, String(status)).toBeUndefined();
       }
     });
@@ -643,18 +646,135 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
     });
   });
 
+  describe("直连 1 MiB 封顶（与代理路径同值，维护者 2026-12-07 决定）", () => {
+    /** 直连 2xx 响应：带 headers 与可观察取消的流 */
+    function streamResponse(
+      body: Uint8Array | string,
+      headers: Record<string, string> = {},
+    ) {
+      const bytes =
+        typeof body === "string" ? new TextEncoder().encode(body) : body;
+      let cancelled = false;
+      const lower = new Map(
+        Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]),
+      );
+      const response = {
+        ok: true,
+        status: 200,
+        url: "",
+        headers: {
+          get: (name: string) => lower.get(name.toLowerCase()) ?? null,
+        },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (bytes.byteLength > 0) controller.enqueue(bytes);
+            controller.close();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      } as unknown as Response;
+      return { response, getCancelled: () => cancelled };
+    }
+
+    it("content-length 超 1 MiB：读前拒读、取消响应体、不经代理、按读不到（failed）返回", async () => {
+      const target = "https://cdn.example.com/vod/huge.m3u8";
+      const direct = streamResponse("#EXTM3U\n", {
+        "content-length": String(M3U8_PROXY_MAX + 1),
+      });
+      const fetchMock = vi.fn().mockResolvedValueOnce(direct.response);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await ParseMediaMetaData.probeM3U8(target);
+
+      expect(res).toMatchObject({ duration: 0, timedOut: false, failed: true });
+      expect(res.httpStatus).toBeUndefined();
+      expect(res.corsBlocked).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(direct.getCancelled()).toBe(true);
+    });
+
+    it("无长度声明、实读超 1 MiB：读满即 cancel（不再继续拉）、不经代理、按读不到返回", async () => {
+      const target = "https://cdn.example.com/vod/unbounded.m3u8";
+      // 持续产出 512 KiB 分片、不主动 close 的流：读满 1 MiB 后必须 cancel 才停得下来
+      let cancelled = false;
+      const chunk = new Uint8Array(512 * 1024).fill(0x61);
+      const oversizedStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        url: "",
+        headers: { get: () => null },
+        body: oversizedStream,
+      } as unknown as Response);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const res = await ParseMediaMetaData.probeM3U8(target);
+
+      expect(res).toMatchObject({ duration: 0, timedOut: false, failed: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(cancelled).toBe(true);
+    });
+
+    it("content-length 未超限（等于或小于 1 MiB）：照常读出并解析", async () => {
+      const target = "https://cdn.example.com/vod/edge.m3u8";
+      for (const declared of [String(M3U8_PROXY_MAX), "1024"]) {
+        const direct = streamResponse(vod, { "content-length": declared });
+        const fetchMock = vi.fn().mockResolvedValueOnce(direct.response);
+        vi.stubGlobal("fetch", fetchMock);
+
+        const res = await ParseMediaMetaData.probeM3U8(target);
+        expect(res.duration, declared).toBe(20);
+        expect(res.failed, declared).toBeUndefined();
+        expect(fetchMock, declared).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it("getM3U8Duration：直连超 1 MiB 时返回 0（正常剧集列表远小于此）", async () => {
+      const target = "https://cdn.example.com/vod/huge.m3u8";
+      const fetchMock = vi.fn(async () => {
+        const lower = new Map([["content-length", String(M3U8_PROXY_MAX + 1)]]);
+        return {
+          ok: true,
+          status: 200,
+          url: "",
+          headers: { get: (n: string) => lower.get(n.toLowerCase()) ?? null },
+          body: { cancel: vi.fn(async () => {}) },
+        } as unknown as Response;
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(ParseMediaMetaData.getM3U8Duration(target)).resolves.toBe(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("probeFlvReachability", () => {
     const target = "https://live.example.com/room/123.flv";
 
-    it("开了跨域：直连一次、不带 Range 等自定义头，拿到响应头就取消响应体，状态原样带回", async () => {
-      for (const status of [200, 206, 401, 403, 500]) {
+    it("开了跨域：直连一次、不带 Range 等自定义头；非 2xx（401/403/500）取消响应体后状态原样带回（statusVia: direct）", async () => {
+      for (const status of [401, 403, 500]) {
         const direct = headOnlyResponse(status);
         const fetchMock = vi.fn().mockResolvedValueOnce(direct.response);
         vi.stubGlobal("fetch", fetchMock);
 
         const res = await ParseMediaMetaData.probeFlvReachability(target);
 
-        expect(res, String(status)).toEqual({ httpStatus: status });
+        expect(res, String(status)).toEqual({
+          httpStatus: status,
+          statusVia: "direct",
+        });
         expect(fetchMock, String(status)).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls[0][0], String(status)).toBe(target);
         const init = fetchMock.mock.calls[0][1] as RequestInit;
@@ -664,7 +784,56 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       }
     });
 
-    it("直连拿到 404 / 410：原样带回，不再经代理", async () => {
+    it("直连 2xx（200/206）但响应体不可流式读（无 getReader）：取消响应体并标 unreadable（读不到，不误标非法体）", async () => {
+      for (const status of [200, 206]) {
+        const direct = headOnlyResponse(status);
+        const fetchMock = vi.fn().mockResolvedValueOnce(direct.response);
+        vi.stubGlobal("fetch", fetchMock);
+
+        const res = await ParseMediaMetaData.probeFlvReachability(target);
+
+        expect(res, String(status)).toEqual({
+          httpStatus: status,
+          statusVia: "direct",
+          unreadable: true,
+        });
+        expect(fetchMock, String(status)).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][0], String(status)).toBe(target);
+        const init = fetchMock.mock.calls[0][1] as RequestInit;
+        expect(init.headers, String(status)).toBeUndefined();
+        expect(init.method ?? "GET", String(status)).toBe("GET");
+        expect(direct.cancel, String(status)).toHaveBeenCalledOnce();
+      }
+    });
+
+    it("直连 2xx 但读流中途网络错误（非中止）：标 unreadable（读不到），不误标非法体", async () => {
+      // 流先给一段 FLV 前缀再 error：已入队分片可读、后续 read() 拒绝，走读头 catch 的「读不出结论」
+      const brokenStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x46, 0x4c, 0x56, 0x01, 0x05]));
+          controller.error(new TypeError("network error"));
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: brokenStream,
+        } as unknown as Response),
+      );
+
+      await expect(
+        ParseMediaMetaData.probeFlvReachability(target),
+      ).resolves.toEqual({
+        httpStatus: 200,
+        statusVia: "direct",
+        unreadable: true,
+      });
+    });
+
+    it("直连拿到 404 / 410：原样带回（statusVia: direct，可判失效），不再经代理", async () => {
       for (const status of [404, 410]) {
         const fetchMock = vi
           .fn()
@@ -673,7 +842,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
 
         await expect(
           ParseMediaMetaData.probeFlvReachability(target),
-        ).resolves.toEqual({ httpStatus: status });
+        ).resolves.toEqual({ httpStatus: status, statusVia: "direct" });
         expect(fetchMock).toHaveBeenCalledTimes(1);
       }
     });
@@ -703,7 +872,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       }
     });
 
-    it("直连被拦、代理回非 2xx：带回代理的状态码；代理也 reject：空结果", async () => {
+    it("直连被拦、代理回非 2xx：带回代理的状态码（statusVia: proxy）；代理也 reject：双拒标 unreadable", async () => {
       for (const status of [403, 404, 410, 502]) {
         vi.stubGlobal(
           "fetch",
@@ -715,7 +884,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         await expect(
           ParseMediaMetaData.probeFlvReachability(target),
           String(status),
-        ).resolves.toEqual({ httpStatus: status });
+        ).resolves.toEqual({ httpStatus: status, statusVia: "proxy" });
       }
 
       const fetchMock = vi
@@ -725,7 +894,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       vi.stubGlobal("fetch", fetchMock);
       await expect(
         ParseMediaMetaData.probeFlvReachability(target),
-      ).resolves.toEqual({});
+      ).resolves.toEqual({ unreadable: true });
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
@@ -1139,13 +1308,14 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         ParseMediaMetaData.probeFlvReachability(target),
       ).resolves.toEqual({
         httpStatus: 200,
+        statusVia: "direct",
         duration: LIVE_STREAM_DEFAULT_DURATION,
         isLive: true,
       });
       expect(chunkIndex).toBe(4); // 4 * 4096 = 16 KiB 即截停
       expect(capCancelled).toBe(true);
 
-      // 2. 2xx HTML 响应：不是 FLV，不误判直播也不返回时长，立即取消流
+      // 2. 2xx HTML 响应：不是 FLV，不误判直播也不返回时长，立即取消流并标 invalidBody
       let htmlCancelled = false;
       const htmlStream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -1165,7 +1335,11 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
       );
       await expect(
         ParseMediaMetaData.probeFlvReachability(target),
-      ).resolves.toEqual({ httpStatus: 200 });
+      ).resolves.toEqual({
+        httpStatus: 200,
+        statusVia: "direct",
+        invalidBody: true,
+      });
       expect(htmlCancelled).toBe(true);
     });
 
@@ -1201,6 +1375,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         ParseMediaMetaData.probeFlvReachability(target),
       ).resolves.toEqual({
         httpStatus: 200,
+        statusVia: "direct",
         duration: 33,
         isLive: false,
       });
@@ -1232,6 +1407,7 @@ describe("Entry 9：播放列表与 FLV 的跨域、失效判定只在读取层�
         ParseMediaMetaData.probeFlvReachability(target),
       ).resolves.toEqual({
         httpStatus: 200,
+        statusVia: "direct",
         duration: LIVE_STREAM_DEFAULT_DURATION,
         isLive: true,
       });

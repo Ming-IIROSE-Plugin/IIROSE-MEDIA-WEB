@@ -1964,7 +1964,7 @@ describe("Entry 9：只有头读把 404 / 410 交给 onGone", () => {
     }
   });
 
-  it("头读经代理拿到 404 / 410 也算：直连被拦或直连拿到 403 之后", async () => {
+  it("头读经代理拿到 404 / 410 不算失效（机房出口 geo-404）：不回调，直连被拦或直连 403 后照旧停在这一层", async () => {
     const target = "https://nocors.example.com/movie.mp4";
     for (const [direct, status] of [
       ["reject", 404],
@@ -1990,8 +1990,9 @@ describe("Entry 9：只有头读把 404 / 410 交给 onGone", () => {
         onGone,
       });
 
+      // 经代理（机房出口 IP）拿到的 404 / 410 可能是 geo-404：不判失效、不回调，探测照旧返回 undefined
       expect(tags, label).toBeUndefined();
-      expect(onGone, label).toHaveBeenCalledExactlyOnceWith(status);
+      expect(onGone, label).not.toHaveBeenCalled();
       expect(fetchMock.mock.calls[1][0], label).toBe(
         proxyOf(target, CONTAINER_HEAD_MAX_BYTES),
       );

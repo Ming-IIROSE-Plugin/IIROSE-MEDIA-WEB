@@ -20,6 +20,11 @@ export interface MediaDurationProbeResult {
   timedOut: boolean;
   /** HTTP 状态码（仅 fetch 路径可获得，例如 404 / 410） */
   httpStatus?: number;
+  /**
+   * httpStatus 的传输来源：`direct` = 直连确认（404 / 410 可判失效）；
+   * `proxy` = 直连被拦后经代理拿到（机房出口视角，可能是 geo-404，不判失效）。
+   */
+  statusVia?: "direct" | "proxy";
   /** 非超时但未能读出有效元信息 */
   failed?: boolean;
   /** M3U8 播放列表原始文本（经 Master 跳转时合并各层 Master 与最终 Media 文本，供下游提取 #EXT-X-MEDIA / #EXTINF 元数据，避免二次请求） */
@@ -34,15 +39,20 @@ export interface MediaDurationProbeResult {
 /**
  * FLV 轻读结果：
  * - `timedOut`：超时或被中止；
+ * - `statusVia`：状态码的来源（`direct` = 直连确认，404 / 410 可判失效；`proxy` = 直连被拦后经代理拿到，可能是 geo-404，不判失效）；
  * - `httpStatus`：直连拿到的状态码（拿到什么都原样带回），或直连被拦后代理回的非 2xx 状态码；
  * - `corsBlocked`：直连被拦、代理回了 2xx，即源站没开跨域；
+ * - `unreadable`：读不到——直连与代理都拒绝（reject），或直连 2xx 但响应体读不出结论（不可流式读 / 读流中断），flv.js 同样读不到；
+ * - `invalidBody`：直连 2xx 且字节解析判非 FLV（内容不是 FLV，含流结束时的不完整头），宿站 flv.js 播不了这个响应；
  * - `duration` / `isLive`：直连拿到 2xx 合法 FLV 响应时，从开头 ≤16 KiB 的 AMF0 `onMetaData` 解出的点播时长（秒，已取整），或无有效时长时的直播兜底（21600s / `isLive: true`）。
- * 直连被拦、代理也 reject 时三项都没有。
  */
 export interface FlvReachabilityResult {
   timedOut?: true;
+  statusVia?: "direct" | "proxy";
   httpStatus?: number;
   corsBlocked?: true;
+  unreadable?: true;
+  invalidBody?: true;
   duration?: number;
   isLive?: boolean;
 }
@@ -280,13 +290,21 @@ export function parseFlvHeaderDuration(
 
 /**
  * 从直连 2xx FLV 响应流中增量读取开头 ≤16 KiB 解析时长，拿到结论或达上限后立即取消流（不下载整文件、不挂死直播流）。
+ * 返回 `notFlv: true` 表示字节解析判非 FLV（invalid）；除此之外的空结果（无 reader、读流抛错、
+ * 读头 catch）是「读不出结论」，由调用方按读不到（unreadable）归类，不与非法体混谈。
  */
 async function readFlvHeaderDuration(
   res: Response,
   signal: AbortSignal,
 ): Promise<
   | { timedOut: true }
-  | { timedOut?: undefined; duration?: number; isLive?: boolean }
+  | {
+      timedOut?: undefined;
+      duration?: number;
+      isLive?: boolean;
+      /** 字节解析判非 FLV（区别于无 reader / 读流失败等「读不出结论」的空结果） */
+      notFlv?: true;
+    }
 > {
   if (typeof res.body?.getReader !== "function") {
     res.body?.cancel?.().catch(() => {});
@@ -344,7 +362,7 @@ async function readFlvHeaderDuration(
         return { duration: LIVE_STREAM_DEFAULT_DURATION, isLive: true };
       }
       if (parsed.kind === "not_flv" || isFinal) {
-        return {};
+        return parsed.kind === "not_flv" ? { notFlv: true } : {};
       }
     }
     return {};
@@ -352,7 +370,7 @@ async function readFlvHeaderDuration(
     if (signal.aborted || isAbortLikeError(err)) {
       return { timedOut: true };
     }
-    // 已拿到 2xx 响应头（说明跨域是开的），仅读头失败时降级为未知时长
+    // 已拿到 2xx 响应头（说明跨域是开的），读头失败属「读不出结论」，交给调用方按读不到归类
     return {};
   } finally {
     signal.removeEventListener("abort", onAbort);
@@ -442,6 +460,46 @@ export function createTimeoutSignal(
   return { signal: controller.signal, cleanup };
 }
 
+/**
+ * 直连 m3u8 正文读取（1 MiB 封顶，与代理路径同值，维护者 2026-12-07 决定）：
+ * 无长度声明时流式封顶，读满上限立即 cancel（不再继续拉）。
+ * 返回 undefined 表示超过上限（按读不到处理）；读取异常原样抛出，由调用方归类。
+ */
+async function readM3U8TextCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    // 无 ReadableStream 的响应（部分测试桩）：退回 text()，按编码后字节数封顶（字符数对多字节正文会低估 2–3 倍）
+    const text = await res.text();
+    return new TextEncoder().encode(text).length > maxBytes ? undefined : text;
+  }
+  const decoder = new TextDecoder();
+  let received = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      if (!value?.byteLength) continue;
+      const remaining = maxBytes - received;
+      if (value.byteLength > remaining) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      received += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 function extractMasterStreamUri(text: string): string | null {
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
@@ -476,6 +534,8 @@ interface M3U8FetchOutcome {
   text?: string;
   baseUrl?: string;
   status?: number;
+  /** status 的传输来源：直连确认才允许判失效（经代理拿到的可能是 geo-404） */
+  statusVia?: "direct" | "proxy";
   timedOut?: boolean;
   /** 直连被拦、代理回了 2xx（截断时 ok 为 false 也带着） */
   corsBlocked?: true;
@@ -541,13 +601,28 @@ export class ParseMediaMetaData {
 
     if (directRes) {
       if (directRes.ok) {
+        // 直连 1 MiB 封顶（与代理路径同值）：读前先校验 content-length，超限不拉正文
+        const declared = parsePositiveInt(
+          directRes.headers?.get?.("content-length"),
+        );
+        if (declared !== undefined && declared > M3U8_PROXY_MAX_BYTES) {
+          directRes.body?.cancel?.().catch(() => {});
+          return { ok: false };
+        }
         try {
-          const text = await directRes.text();
-          return {
-            ok: true,
-            text,
-            baseUrl: directRes.url || url,
-          };
+          const text = await readM3U8TextCapped(
+            directRes,
+            M3U8_PROXY_MAX_BYTES,
+          );
+          // 实读超过 1 MiB：读满即 cancel、不再继续拉，也不经代理把超限列表再拉一遍
+          if (text !== undefined) {
+            return {
+              ok: true,
+              text,
+              baseUrl: directRes.url || url,
+            };
+          }
+          return { ok: false };
         } catch (err) {
           if (signal.aborted || isAbortLikeError(err)) {
             return { ok: false, timedOut: true };
@@ -555,7 +630,7 @@ export class ParseMediaMetaData {
           // 拿到了响应、读正文失败：跨域是开的，照旧回退代理，不记被拦
         }
       } else if (directRes.status === 404 || directRes.status === 410) {
-        return { ok: false, status: directRes.status };
+        return { ok: false, status: directRes.status, statusVia: "direct" };
       }
     }
 
@@ -573,7 +648,7 @@ export class ParseMediaMetaData {
       return { ok: false };
     }
     if (!proxyRes.ok) {
-      return { ok: false, status: proxyRes.status };
+      return { ok: false, status: proxyRes.status, statusVia: "proxy" };
     }
 
     // 代理回 2xx 就算读得到（被 1 MB 截断也算）：直连又被拦了，说明源站没开跨域
@@ -629,6 +704,7 @@ export class ParseMediaMetaData {
         isLive: false,
         timedOut: false,
         httpStatus: fetched.status,
+        statusVia: fetched.statusVia,
         failed: true,
       };
     }
@@ -717,9 +793,11 @@ export class ParseMediaMetaData {
    * FLV 轻读：宿站 flv.js 要求源站开跨域，且宿站收到 `d: 0` 会立即停播，这里最多做两次请求。
    * 1. 直连原地址一次：不带 `Range`（和 flv.js 的首个请求一样是不带自定义头的 GET；带上部分浏览器会先发预检，
    *    只对 GET 开了跨域的源会被误判成没开跨域）。2xx 时顺手读开头 ≤16 KiB 解析 AMF0 `onMetaData` 时长（点播取整、
-   *    无有效时长的合法 FLV 按直播 21600s），拿到结论立即取消响应体（直播 FLV 不一直读）；非 2xx 直接取消并原样带回状态码。
+   *    无有效时长的合法 FLV 按直播 21600s），拿到结论立即取消响应体（直播 FLV 不一直读）；字节解析判非 FLV 带
+   *    `invalidBody`、读不出结论（响应体不可流式读 / 读流中断）带 `unreadable`（判定层都拦下，不再按 `d: 0` 发出）；
+   *    非 2xx 直接取消并原样带回状态码（`statusVia: "direct"`）。
    * 2. 只在直连 reject 时经代理查一次（`maxBytes=1` + `Range: bytes=0-0`）：代理 2xx 记没开跨域，
-   *    其他状态带回状态码，reject 返回空结果。
+   *    其他状态带回状态码（`statusVia: "proxy"`，仅 direct 确认的 404 / 410 才可判失效），reject 记 `unreadable`（双拒）。
    * 中止或超时一律返回 `timedOut`。
    */
   public static async probeFlvReachability(
@@ -748,15 +826,31 @@ export class ParseMediaMetaData {
       if (directRes) {
         if (!directRes.ok) {
           directRes.body?.cancel?.().catch(() => {});
-          return { httpStatus: directRes.status };
+          return { httpStatus: directRes.status, statusVia: "direct" };
         }
         const header = await readFlvHeaderDuration(directRes, signal);
         if (header.timedOut) return { timedOut: true };
+        if (header.duration !== undefined) {
+          return {
+            httpStatus: directRes.status,
+            statusVia: "direct",
+            duration: header.duration,
+            isLive: header.isLive,
+          };
+        }
+        if (header.notFlv) {
+          // 2xx 且字节解析判非 FLV：内容不是 FLV（invalidBody），交给判定层拦下
+          return {
+            httpStatus: directRes.status,
+            statusVia: "direct",
+            invalidBody: true,
+          };
+        }
+        // 2xx 但读不出结论（响应体不可流式读 / 读流中断）：读不到，不误标非法体
         return {
           httpStatus: directRes.status,
-          ...(header.duration !== undefined
-            ? { duration: header.duration, isLive: header.isLive }
-            : {}),
+          statusVia: "direct",
+          unreadable: true,
         };
       }
 
@@ -769,12 +863,13 @@ export class ParseMediaMetaData {
         proxyRes.body?.cancel?.().catch(() => {});
         return proxyRes.ok
           ? { corsBlocked: true }
-          : { httpStatus: proxyRes.status };
+          : { httpStatus: proxyRes.status, statusVia: "proxy" };
       } catch (err) {
         if (signal.aborted || isAbortLikeError(err)) {
           return { timedOut: true };
         }
-        return {};
+        // 直连与代理都拒绝：谁也读不到这个流（flv.js 同样读不到）
+        return { unreadable: true };
       }
     } finally {
       cleanup();

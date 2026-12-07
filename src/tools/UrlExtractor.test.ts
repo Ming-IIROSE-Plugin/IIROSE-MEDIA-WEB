@@ -29,6 +29,66 @@ function mockResponse(
   } as unknown as Response;
 }
 
+/** 可流式读的 2xx 响应（带合法 FLV 头的直连响应用；status 可覆写为 206 等） */
+function streamResponse(
+  bytes: Uint8Array,
+  headers: Record<string, string> = {},
+  status = 200,
+): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: makeHeaders(headers),
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }),
+  } as unknown as Response;
+}
+
+/** 合法 FLV 头 + onMetaData 点播时长的字节（AMF0 duration，秒） */
+function buildFlvVodBytes(durationSec: number): Uint8Array {
+  const amfStr = (s: string) => {
+    const b = Array.from(new TextEncoder().encode(s));
+    return [(b.length >> 8) & 0xff, b.length & 0xff, ...b];
+  };
+  const payload: number[] = [0x02, ...amfStr("onMetaData"), 0x08, 0, 0, 0, 1];
+  const buf = new ArrayBuffer(8);
+  new DataView(buf).setFloat64(0, durationSec, false);
+  payload.push(...amfStr("duration"), 0x00, ...new Uint8Array(buf));
+  payload.push(0x00, 0x00, 0x09);
+  const len = payload.length;
+  return new Uint8Array([
+    0x46,
+    0x4c,
+    0x56,
+    0x01,
+    0x05,
+    0,
+    0,
+    0,
+    9,
+    0,
+    0,
+    0,
+    0,
+    18,
+    (len >> 16) & 0xff,
+    (len >> 8) & 0xff,
+    len & 0xff,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    ...payload,
+  ]);
+}
+
 describe("UrlExtractor", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -435,6 +495,7 @@ describe("UrlExtractor", () => {
         isLive: false,
         timedOut: false,
         httpStatus: 404,
+        statusVia: "direct",
         failed: true,
       });
       const missing = await UrlExtractor.probeDirectMedia(
@@ -442,7 +503,7 @@ describe("UrlExtractor", () => {
       );
       expect(missing.isMedia).toBe(false);
       expect(missing.httpStatus).toBe(404);
-      // 显式 .m3u8 的 404 判失效：不再交还宿站（Entry 9）
+      // 显式 .m3u8 直连确认的 404 判失效：不再交还宿站（Entry 9）
       expect(missing.blocked).toEqual({ reason: "gone", status: 404 });
     });
   });
@@ -562,10 +623,8 @@ describe("UrlExtractor", () => {
             "x-proxy-truncated": "1",
           }),
         )
-        // FLV 直连检查：开了跨域，拿到响应头即可
-        .mockResolvedValueOnce(
-          mockResponse(200, { "content-type": "video/x-flv" }),
-        );
+        // FLV 直连检查：开了跨域，直连响应带合法 FLV 头（onMetaData 点播时长）
+        .mockResolvedValueOnce(streamResponse(buildFlvVodBytes(33)));
       vi.stubGlobal("fetch", fetchMock);
       const videoSpy = vi.spyOn(ParseMediaMetaData, "probeVideoDuration");
 
@@ -574,13 +633,55 @@ describe("UrlExtractor", () => {
       expect(res).toMatchObject({
         isMedia: true,
         type: "video",
-        duration: 0,
+        duration: 33,
+        isLive: false,
         playbackUrl: `${url}#ext=.flv`,
         format: "flv",
       });
       expect(fetchMock).toHaveBeenCalledTimes(3);
       expect(fetchMock.mock.calls[2][0]).toBe(url);
       expect(videoSpy).not.toHaveBeenCalled();
+    });
+
+    it("拒 HEAD（429 / 500 / 502 / 503，2026-12-07 扩充）同样降级 Range: bytes=0-0 GET", async () => {
+      for (const status of [429, 500, 502, 503]) {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(mockResponse(status))
+          .mockResolvedValueOnce(
+            mockResponse(206, {
+              "content-type": "audio/mpeg",
+              "content-range": "bytes 0-0/2048",
+            }),
+          );
+        vi.stubGlobal("fetch", fetchMock);
+        vi.spyOn(
+          ParseMediaMetaData,
+          "probeAudioDuration",
+        ).mockResolvedValueOnce({
+          duration: 120,
+          isLive: false,
+          timedOut: false,
+        });
+
+        const url = `https://cdn.example.com/noext/head-${status}`;
+        const res = await UrlExtractor.probeDirectMedia(url);
+
+        expect(res, String(status)).toMatchObject({
+          isMedia: true,
+          type: "music",
+          playbackUrl: `${url}#ext=.mp3`,
+        });
+        expect(fetchMock, String(status)).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[0][1].method, String(status)).toBe("HEAD");
+        expect(fetchMock.mock.calls[1][1].method, String(status)).toBe("GET");
+        expect(fetchMock.mock.calls[1][1].headers, String(status)).toEqual({
+          Range: "bytes=0-0",
+        });
+        expect(String(fetchMock.mock.calls[1][0]), String(status)).toContain(
+          "&maxBytes=1",
+        );
+      }
     });
 
     it("Range 降级遇 206 未知总量（bytes 0-0/*）或 chunked 截断 200 时 contentLength 必须为 undefined；有真实总量时保留", async () => {
@@ -774,7 +875,7 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
       ...extra,
     });
 
-    it("显式 .m3u8：判定顺序固定为超时 → 失效 → 没开跨域", async () => {
+    it("显式 .m3u8：判定顺序固定为超时 → 失效（仅 direct 确认）→ 没开跨域 → 读不到", async () => {
       const m3u8Spy = vi.spyOn(ParseMediaMetaData, "probeM3U8");
       const url = "https://cdn.example.com/vod/index.m3u8";
 
@@ -787,7 +888,7 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
       });
 
       m3u8Spy.mockResolvedValueOnce(
-        m3u8Result({ httpStatus: 410, failed: true }),
+        m3u8Result({ httpStatus: 410, failed: true, statusVia: "direct" }),
       );
       expect(await UrlExtractor.probeDirectMedia(url)).toEqual({
         isMedia: false,
@@ -797,7 +898,12 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
 
       // 既失效又没开跨域：只判失效
       m3u8Spy.mockResolvedValueOnce(
-        m3u8Result({ httpStatus: 404, failed: true, corsBlocked: true }),
+        m3u8Result({
+          httpStatus: 404,
+          failed: true,
+          corsBlocked: true,
+          statusVia: "direct",
+        }),
       );
       expect(await UrlExtractor.probeDirectMedia(url)).toMatchObject({
         isMedia: false,
@@ -813,21 +919,44 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
         timedOut: true,
       });
 
-      // 其他读不到（直连 403、代理 403）照旧发出、时长按 0
+      // 读不到（直连 403、代理也 403）：不再照发 d: 0，按读不到拦下
       m3u8Spy.mockResolvedValueOnce(
-        m3u8Result({ httpStatus: 403, failed: true }),
+        m3u8Result({ httpStatus: 403, failed: true, statusVia: "proxy" }),
       );
-      const forbidden = await UrlExtractor.probeDirectMedia(url);
-      expect(forbidden).toMatchObject({
+      expect(await UrlExtractor.probeDirectMedia(url)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
+      });
+
+      // 经代理拿到 404（geo-404）：不判失效，按读不到拦下
+      m3u8Spy.mockResolvedValueOnce(
+        m3u8Result({ httpStatus: 404, failed: true, statusVia: "proxy" }),
+      );
+      expect(await UrlExtractor.probeDirectMedia(url)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
+      });
+
+      // 无媒体标签 / 双拒（没有状态码）同样按读不到拦下
+      m3u8Spy.mockResolvedValueOnce(m3u8Result({ failed: true }));
+      expect(await UrlExtractor.probeDirectMedia(url)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
+      });
+
+      // 判定全过：照常发出
+      m3u8Spy.mockResolvedValueOnce(m3u8Result({ duration: 20 }));
+      const playable = await UrlExtractor.probeDirectMedia(url);
+      expect(playable).toMatchObject({
         isMedia: true,
         type: "video",
-        duration: 0,
+        duration: 20,
         format: "m3u8",
       });
-      expect(forbidden.blocked).toBeUndefined();
+      expect(playable.blocked).toBeUndefined();
     });
 
-    it("无扩展名 HLS：只按没开跨域拦；读到 404 / 410 照旧交还宿站", async () => {
+    it("无扩展名 HLS：只按没开跨域拦；direct 读到 404 / 410 照旧交还宿站，经代理拿到按读不到拦下", async () => {
       const url = "https://stream.example.com/hls-endpoint";
       const hlsHead = () =>
         mockResponse(200, { "content-type": "application/vnd.apple.mpegurl" });
@@ -845,23 +974,75 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
         blocked: { reason: "cors" },
       });
 
+      // direct 确认的 404 / 410：交还宿站、不提示（13.9 规则不变）
       for (const status of [404, 410]) {
         m3u8Spy.mockResolvedValueOnce(
-          m3u8Result({ httpStatus: status, failed: true, corsBlocked: true }),
+          m3u8Result({
+            httpStatus: status,
+            failed: true,
+            corsBlocked: true,
+            statusVia: "direct",
+          }),
         );
         expect(
           await UrlExtractor.probeDirectMedia(url),
           String(status),
         ).toEqual({ isMedia: false, httpStatus: status });
       }
+
+      // 经代理拿到的 404（geo-404）与双读不到：不再交还，按读不到拦下
+      m3u8Spy.mockResolvedValueOnce(
+        m3u8Result({ httpStatus: 404, failed: true, statusVia: "proxy" }),
+      );
+      expect(await UrlExtractor.probeDirectMedia(url)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
+      });
+
+      m3u8Spy.mockResolvedValueOnce(m3u8Result({ failed: true }));
+      expect(await UrlExtractor.probeDirectMedia(url)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
+      });
     });
   });
 
   describe("FLV：一次轻读代替 <video> 探测", () => {
     const explicitUrl = "https://live.example.com/room/123.flv";
 
-    it("显式 .flv 开了跨域：只发一次直连（不带 Range），按 duration 0 发出，不跑 probeVideoDuration", async () => {
-      for (const status of [200, 206, 401, 403, 500]) {
+    it("显式 .flv 开了跨域：2xx 且字节解析判非 FLV 按 invalid 拦下；401 / 403 / 500 照发 d: 0；都不跑 probeVideoDuration", async () => {
+      // 直连 2xx、能读到字节但开头不是 FLV（真实非 FLV 字节流）：按非法体拦下，零点播报文
+      for (const status of [200, 206]) {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(
+            streamResponse(
+              new TextEncoder().encode("<html>bad</html>"),
+              {},
+              status,
+            ),
+          );
+        vi.stubGlobal("fetch", fetchMock);
+        const videoSpy = vi.spyOn(ParseMediaMetaData, "probeVideoDuration");
+
+        expect(
+          await UrlExtractor.probeDirectMedia(explicitUrl),
+          String(status),
+        ).toEqual({
+          isMedia: false,
+          blocked: { reason: "invalid" },
+        });
+        expect(fetchMock, String(status)).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][0], String(status)).toBe(explicitUrl);
+        expect(
+          (fetchMock.mock.calls[0][1] as RequestInit).headers,
+          String(status),
+        ).toBeUndefined();
+        expect(videoSpy, String(status)).not.toHaveBeenCalled();
+      }
+
+      // 非 2xx 非 404/410（401 / 403 / 500，可能只是防盗链）：13.9 规则照发 d: 0
+      for (const status of [401, 403, 500]) {
         const fetchMock = vi.fn().mockResolvedValueOnce(mockResponse(status));
         vi.stubGlobal("fetch", fetchMock);
         const videoSpy = vi.spyOn(ParseMediaMetaData, "probeVideoDuration");
@@ -908,7 +1089,7 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
       expect(videoSpy).not.toHaveBeenCalled();
     });
 
-    it("显式 .flv 失效：直连 404 / 410，或直连被拦后代理 404 / 410", async () => {
+    it("显式 .flv 失效：直连 404 / 410 判 gone；直连被拦后代理 404 / 410 是 geo-404，按读不到拦下", async () => {
       for (const status of [404, 410] as const) {
         vi.stubGlobal(
           "fetch",
@@ -935,33 +1116,37 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
           `proxy ${status}`,
         ).toEqual({
           isMedia: false,
-          httpStatus: status,
-          blocked: { reason: "gone", status },
+          blocked: { reason: "unreadable" },
         });
       }
     });
 
-    it("显式 .flv 直连被拦、代理 403（含拒绝内网地址）或 reject：照旧发出", async () => {
-      for (const proxy of [
-        () => Promise.resolve(mockResponse(403)),
-        () => Promise.reject(blockedByBrowser()),
-      ]) {
-        const fetchMock = vi
-          .fn()
-          .mockRejectedValueOnce(blockedByBrowser())
-          .mockImplementationOnce(proxy);
-        vi.stubGlobal("fetch", fetchMock);
+    it("显式 .flv 直连被拦、代理 403（含拒绝内网地址）照发 d: 0；代理也 reject（双拒）按读不到拦下", async () => {
+      const fetchProxy403 = vi
+        .fn()
+        .mockRejectedValueOnce(blockedByBrowser())
+        .mockImplementationOnce(() => Promise.resolve(mockResponse(403)));
+      vi.stubGlobal("fetch", fetchProxy403);
+      const sent = await UrlExtractor.probeDirectMedia(explicitUrl);
+      expect(sent).toMatchObject({
+        isMedia: true,
+        duration: 0,
+        isLive: false,
+        format: "flv",
+      });
+      expect(sent.blocked).toBeUndefined();
+      expect(fetchProxy403).toHaveBeenCalledTimes(2);
 
-        const res = await UrlExtractor.probeDirectMedia(explicitUrl);
-        expect(res).toMatchObject({
-          isMedia: true,
-          duration: 0,
-          isLive: false,
-          format: "flv",
-        });
-        expect(res.blocked).toBeUndefined();
-        expect(fetchMock).toHaveBeenCalledTimes(2);
-      }
+      const fetchBothReject = vi
+        .fn()
+        .mockRejectedValueOnce(blockedByBrowser())
+        .mockRejectedValueOnce(blockedByBrowser());
+      vi.stubGlobal("fetch", fetchBothReject);
+      expect(await UrlExtractor.probeDirectMedia(explicitUrl)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
+      });
+      expect(fetchBothReject).toHaveBeenCalledTimes(2);
     });
 
     it("显式 .flv 检查超时：返回 timedOut，不发", async () => {
@@ -977,7 +1162,7 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
       });
     });
 
-    it("无扩展名 FLV：没开跨域拦下；读到 404 / 410 照旧交还宿站、不判失效", async () => {
+    it("无扩展名 FLV：没开跨域拦下；direct 读到 404 / 410 照旧交还宿站；经代理拿到按读不到拦下", async () => {
       const url = "https://live.example.com/flv-endpoint";
       const flvHead = () =>
         mockResponse(200, { "content-type": "video/x-flv" });
@@ -996,6 +1181,7 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
       expect(corsFetch.mock.calls[2][0]).toBe(proxyOf(url, 1));
 
       for (const status of [404, 410]) {
+        // direct 确认：交还宿站（13.9 规则不变）
         vi.stubGlobal(
           "fetch",
           vi
@@ -1008,6 +1194,7 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
           `direct ${status}`,
         ).toEqual({ isMedia: false, httpStatus: status });
 
+        // 经代理拿到（geo-404）：不再交还，按读不到拦下
         vi.stubGlobal(
           "fetch",
           vi
@@ -1019,7 +1206,7 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
         expect(
           await UrlExtractor.probeDirectMedia(url),
           `proxy ${status}`,
-        ).toEqual({ isMedia: false, httpStatus: status });
+        ).toEqual({ isMedia: false, blocked: { reason: "unreadable" } });
       }
     });
 
