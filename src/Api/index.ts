@@ -10,16 +10,11 @@ export class SendFetch {
   public static cors = `https://1309510434-0ia3djbhr3.ap-guangzhou.tencentscf.com/proxy?url=`;
   public static malaysiacors = `https://1309510434-j7rmgztk8t.ap-hongkong.tencentscf.com/proxy?url=`;
   public static cncors = `https://1309510434-0ia3djbhr3.ap-guangzhou.tencentscf.com/proxy?url=`;
+  // 历史上这里有「模块求值时把 window.iirosemedia.cors 拷进 this.cors」的 loader 兼容
+  // （2026-12-07 移除）：宿主页脚本先于插件执行即可投毒该常量，影视采集流量与 B 站兜底
+  // 臂都读它；loader 已不存在、Environment.setEnv 也会先清空 window.iirosemedia，
+  // 拷贝只剩攻击面。直链路径的白名单见 parseMediaMetaData.getEffectiveCorsProxy。
 
-  static {
-    if (
-      typeof window !== "undefined" &&
-      window.iirosemedia &&
-      window.iirosemedia.cors !== undefined
-    ) {
-      this.cors = window.iirosemedia.cors;
-    }
-  }
   public static async sendGet(
     url: string,
     params: URLSearchParams,

@@ -399,8 +399,8 @@ export function getEffectiveCorsProxy(): string {
     typeof window !== "undefined" ? window.iirosemedia?.cors : undefined;
   return typeof override === "string" && TRUSTED_PROXY_URLS.has(override)
     ? override
-    : // 回退用不可变的 cncors 常量而非 SendFetch.cors——后者的 static 块会把加载期
-      // 覆写原样拷入（对抗 #10 的投毒变体），回退到它等于落到投毒值上
+    : // 回退用 cncors 常量而非 SendFetch.cors：两者同值（广州），但 cncors 语义上是
+      // 纯节点常量，避免把「可配置默认」与「固定节点」混用；白名单见上方注释（对抗 #10）
       SendFetch.cncors;
 }
 

@@ -61,3 +61,15 @@ after = [1, 2, 3, 4]
 hitl = false
 risk = "low"
 refine = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "移除 SendFetch 加载期覆写拷贝：平台流量代理前缀不可投毒"
+description = "14.5 审查第 1 条 deferred 项（维护者已拍板）：删除 Api/index.ts 的 static 块（模块求值时把 window.iirosemedia.cors 原样拷进 SendFetch.cors 的历史兼容）——宿主页脚本先于插件执行即可投毒该常量，影视采集流量（platformSearchSources）与 B 站兜底臂都读它。删除后 SendFetch.cors 恒为广州常量（与 cncors 同值），正常路径零行为变化；加载期投毒测试（先设 window 再动态 import）钉死删守卫即红。直链路径已由 14.5 白名单闭环。"
+verify = "单测：先设 window.iirosemedia.cors=毒值再 vi.resetModules+动态 import，SendFetch.cors 仍为广州常量；npm test/build 全绿；prettier 通过。纯前端改动（CI 上线），无云函数部署。"
+covers = []
+after = [5]
+hitl = false
+risk = "low"
+refine = true

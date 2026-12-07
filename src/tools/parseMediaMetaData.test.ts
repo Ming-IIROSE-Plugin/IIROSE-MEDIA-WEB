@@ -1549,7 +1549,9 @@ describe("直链探测共享底层工具", () => {
     window.iirosemedia = { cors: "https://evil.example/proxy?url=" };
     expect(getEffectiveCorsProxy()).toBe(SendFetch.cncors);
 
-    // 投毒变体：加载期覆写已被 SendFetch 的 static 块拷进 cors——回退绝不能落到它上
+    // 投毒回归臂：fallback 若改读 SendFetch.cors 且运行期被改写（防御性回归——
+    // UMD 不暴露 SendFetch，页面脚本实际够不到它；static 块已于 14.6 移除），
+    // 回退绝不能落到被改写的值上
     const savedCors = SendFetch.cors;
     SendFetch.cors = "https://poisoned.example/proxy?url=";
     try {

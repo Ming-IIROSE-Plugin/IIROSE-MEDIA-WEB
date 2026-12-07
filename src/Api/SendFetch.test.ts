@@ -66,3 +66,26 @@ describe("SendFetch：请求头合并", () => {
     expect(init.headers.Origin).toBe("https://iirose.com");
   });
 });
+
+describe("SendFetch：加载期覆写拷贝已移除（平台流量代理前缀不可投毒）", () => {
+  it("模块求值时 window.iirosemedia.cors 预先被投毒：SendFetch.cors 仍为广州常量（static 块回潮即红）", async () => {
+    // 宿主页脚本先于插件 bundle 执行：在模块求值前把 window.iirosemedia.cors 写成
+    // 攻击者代理。resetModules + 动态 import 让 Api/index 在该全局状态下重新求值。
+    const saved = (window as { iirosemedia?: { cors?: string } }).iirosemedia;
+    (window as { iirosemedia?: { cors?: string } }).iirosemedia = {
+      cors: "https://evil.example/proxy?url=",
+    };
+    try {
+      vi.resetModules();
+      const fresh = await import("./index");
+      // static 块存在时：fresh.SendFetch.cors === 投毒值（用例红）；移除后：广州常量
+      expect(fresh.SendFetch.cors).toBe(
+        "https://1309510434-0ia3djbhr3.ap-guangzhou.tencentscf.com/proxy?url=",
+      );
+      expect(fresh.SendFetch.cors).not.toContain("evil.example");
+    } finally {
+      (window as { iirosemedia?: { cors?: string } }).iirosemedia = saved;
+      vi.resetModules();
+    }
+  });
+});
