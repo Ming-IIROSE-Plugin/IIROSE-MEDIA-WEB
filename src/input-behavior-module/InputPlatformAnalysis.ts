@@ -251,7 +251,10 @@ export class InputPlatformAnalysis {
         const announceMode = PluginSettings.getPluginSetting()?.announceMode;
         const wantCardPreview =
           announceMode !== "silent" && supportsWebpCanvasExport();
-        const previewFormat = inferPreviewFormat(resolvedUrl, probeResult.format);
+        const previewFormat = inferPreviewFormat(
+          resolvedUrl,
+          probeResult.format,
+        );
         const includeEmbeddedCover =
           wantCardPreview && isAudioEmbeddedCoverFormat(previewFormat);
 
@@ -284,7 +287,10 @@ export class InputPlatformAnalysis {
             UrlExtractor.isVideoExtension(resolvedUrl))
         ) {
           ShowMessage.show(
-            directMediaBlockedMessage({ reason: "gone", status: headGone.status }),
+            directMediaBlockedMessage({
+              reason: "gone",
+              status: headGone.status,
+            }),
           );
           return;
         }

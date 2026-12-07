@@ -74,11 +74,7 @@ function readUint32BE(bytes: Uint8Array, offset: number): number {
 }
 
 function readFloat64BE(bytes: Uint8Array, offset: number): number {
-  const view = new DataView(
-    bytes.buffer,
-    bytes.byteOffset + offset,
-    8,
-  );
+  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, 8);
   return view.getFloat64(0, false);
 }
 
@@ -207,11 +203,7 @@ function parseAmf0OnMetaDataDuration(
     if (key === "duration" && valType === 0x00) {
       if (pos + 8 > payload.length) return doneOrNeedMore();
       const raw = readFloat64BE(payload, pos);
-      if (
-        Number.isFinite(raw) &&
-        raw > 0 &&
-        raw <= MAX_DIRECT_MEDIA_DURATION
-      ) {
+      if (Number.isFinite(raw) && raw > 0 && raw <= MAX_DIRECT_MEDIA_DURATION) {
         return { kind: "vod", duration: Math.max(1, Math.round(raw)) };
       }
       return { kind: "live" };
@@ -303,9 +295,11 @@ async function readFlvHeaderDuration(
 
   const reader = res.body.getReader();
   let resolveAbort!: () => void;
-  const abortedPromise = new Promise<{ value: undefined; done: true }>((resolve) => {
-    resolveAbort = () => resolve({ value: undefined, done: true });
-  });
+  const abortedPromise = new Promise<{ value: undefined; done: true }>(
+    (resolve) => {
+      resolveAbort = () => resolve({ value: undefined, done: true });
+    },
+  );
   const onAbort = () => {
     reader.cancel().catch(() => {});
     resolveAbort();

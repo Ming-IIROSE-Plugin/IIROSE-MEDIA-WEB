@@ -224,7 +224,9 @@ describe("直链点播链路与交接边界", () => {
       timedOut: true,
     });
     const showSpy = vi.spyOn(ShowMessage, "show").mockImplementation(() => {});
-    const sendSpy = vi.spyOn(Socket.prototype, "send").mockImplementation(() => {});
+    const sendSpy = vi
+      .spyOn(Socket.prototype, "send")
+      .mockImplementation(() => {});
     const originalMethod = vi.fn();
 
     await InputPlatformAnalysis.Analysis(
@@ -239,7 +241,9 @@ describe("直链点播链路与交接边界", () => {
 
   it("不支持格式（.mpd/.wma）直接拦下并提示，不发破损点播、不交还宿站公屏", async () => {
     const showSpy = vi.spyOn(ShowMessage, "show").mockImplementation(() => {});
-    const sendSpy = vi.spyOn(Socket.prototype, "send").mockImplementation(() => {});
+    const sendSpy = vi
+      .spyOn(Socket.prototype, "send")
+      .mockImplementation(() => {});
     const originalMethod = vi.fn();
 
     await InputPlatformAnalysis.Analysis(
@@ -567,7 +571,8 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       "#EXT-X-STREAM-INF:BANDWIDTH=1280000",
       "sub/media.m3u8",
     ].join("\n");
-    const leafPlaylist = "#EXTM3U\n#EXTINF:120.0,seg0.ts\nseg0.ts\n#EXT-X-ENDLIST";
+    const leafPlaylist =
+      "#EXTM3U\n#EXTINF:120.0,seg0.ts\nseg0.ts\n#EXT-X-ENDLIST";
 
     const fetchMock = vi
       .fn()
@@ -668,7 +673,9 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       "@https://cdn.example.com/spirited-away/2026-03/1080p/index.m3u8",
       vi.fn(),
     );
-    expect(JSON.parse(sent[0]).m).toContain(">spirited-away>example.com · HLS>");
+    expect(JSON.parse(sent[0]).m).toContain(
+      ">spirited-away>example.com · HLS>",
+    );
     expect(JSON.parse(sent[0]).m).not.toContain(">index>");
     expect(JSON.parse(sent[0]).m).not.toContain("直链播放");
 
@@ -678,7 +685,9 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       "@https://cdn.example.com/hls/master.m3u8",
       vi.fn(),
     );
-    expect(JSON.parse(sent[0]).m).toContain(">星际穿越 正片>example.com · HLS>");
+    expect(JSON.parse(sent[0]).m).toContain(
+      ">星际穿越 正片>example.com · HLS>",
+    );
     expect(JSON.parse(sent[1].slice(2))).toMatchObject({
       n: "星际穿越 正片",
       r: "example.com · HLS",
@@ -811,7 +820,9 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     };
     vi.spyOn(document, "createElement").mockReturnValue(fakeVideo);
     const showSpy = vi.spyOn(ShowMessage, "show").mockImplementation(() => {});
-    const sendSpy = vi.spyOn(Socket.prototype, "send").mockImplementation(() => {});
+    const sendSpy = vi
+      .spyOn(Socket.prototype, "send")
+      .mockImplementation(() => {});
     const originalMethod = vi.fn();
 
     const pending = InputPlatformAnalysis.Analysis(
@@ -851,19 +862,50 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
       }) as unknown as Response;
 
     // 1. 合成带 ID3v2.3（TIT2 + TPE1 + APIC）与 192kbps MPEG 帧的 MP3
-    const tit2 = concatBytes(ascii("TIT2"), u32be(1 + enc.encode("夜曲").byteLength), new Uint8Array([0, 0, 3]), enc.encode("夜曲"));
-    const tpe1 = concatBytes(ascii("TPE1"), u32be(1 + enc.encode("周杰伦").byteLength), new Uint8Array([0, 0, 3]), enc.encode("周杰伦"));
-    const apicPayload = concatBytes(new Uint8Array([0]), ascii("image/jpeg"), new Uint8Array([0, 3, 0, 0xff, 0xd8, 0xff, 0xe0]));
-    const apic = concatBytes(ascii("APIC"), u32be(apicPayload.byteLength), new Uint8Array([0, 0]), apicPayload);
+    const tit2 = concatBytes(
+      ascii("TIT2"),
+      u32be(1 + enc.encode("夜曲").byteLength),
+      new Uint8Array([0, 0, 3]),
+      enc.encode("夜曲"),
+    );
+    const tpe1 = concatBytes(
+      ascii("TPE1"),
+      u32be(1 + enc.encode("周杰伦").byteLength),
+      new Uint8Array([0, 0, 3]),
+      enc.encode("周杰伦"),
+    );
+    const apicPayload = concatBytes(
+      new Uint8Array([0]),
+      ascii("image/jpeg"),
+      new Uint8Array([0, 3, 0, 0xff, 0xd8, 0xff, 0xe0]),
+    );
+    const apic = concatBytes(
+      ascii("APIC"),
+      u32be(apicPayload.byteLength),
+      new Uint8Array([0, 0]),
+      apicPayload,
+    );
     const id3Body = concatBytes(tit2, tpe1, apic);
     const mpegFrame = new Uint8Array(626);
     mpegFrame[0] = 0xff;
     mpegFrame[1] = 0xfb;
     mpegFrame[2] = (11 << 4) | 0; // 192 kbps, 44100 Hz
-    const mp3Bytes = concatBytes(ascii("ID3"), new Uint8Array([3, 0, 0]), synchsafe(id3Body.byteLength), id3Body, mpegFrame, mpegFrame);
+    const mp3Bytes = concatBytes(
+      ascii("ID3"),
+      new Uint8Array([3, 0, 0]),
+      synchsafe(id3Body.byteLength),
+      id3Body,
+      mpegFrame,
+      mpegFrame,
+    );
 
     // 2. 合成带 mvhd (185s) + udta→meta→ilst 的 MP4（测试 probeResult.duration===0 时容器时长兜底）
-    const mvhdBody = concatBytes(new Uint8Array(12), u32be(1000), u32be(185_000), new Uint8Array(76));
+    const mvhdBody = concatBytes(
+      new Uint8Array(12),
+      u32be(1000),
+      u32be(185_000),
+      new Uint8Array(76),
+    );
     const ilstMp4 = isoBox(
       "ilst",
       makeIlstText("\u00a9nam", "千与千寻"),
@@ -871,7 +913,11 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     );
     const mp4Bytes = concatBytes(
       isoBox("ftyp", ascii("isom"), u32be(0)),
-      isoBox("moov", isoBox("mvhd", mvhdBody), isoBox("udta", isoBox("meta", u32be(0), ilstMp4))),
+      isoBox(
+        "moov",
+        isoBox("mvhd", mvhdBody),
+        isoBox("udta", isoBox("meta", u32be(0), ilstMp4)),
+      ),
     );
 
     // 3. 合成带 STREAMINFO (44100Hz, 200s) + VORBIS_COMMENT 的 FLAC
@@ -885,12 +931,25 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     const vendor = enc.encode("libFLAC");
     const c1 = enc.encode("TITLE=晴天");
     const c2 = enc.encode("ARTIST=周杰伦");
-    const vcPayload = concatBytes(u32le(vendor.byteLength), vendor, u32le(2), u32le(c1.byteLength), c1, u32le(c2.byteLength), c2);
+    const vcPayload = concatBytes(
+      u32le(vendor.byteLength),
+      vendor,
+      u32le(2),
+      u32le(c1.byteLength),
+      c1,
+      u32le(c2.byteLength),
+      c2,
+    );
     const flacBytes = concatBytes(
       ascii("fLaC"),
       new Uint8Array([0, 0, 0, 34]),
       si,
-      new Uint8Array([0x84, (vcPayload.byteLength >> 16) & 0xff, (vcPayload.byteLength >> 8) & 0xff, vcPayload.byteLength & 0xff]),
+      new Uint8Array([
+        0x84,
+        (vcPayload.byteLength >> 16) & 0xff,
+        (vcPayload.byteLength >> 8) & 0xff,
+        vcPayload.byteLength & 0xff,
+      ]),
       vcPayload,
     );
 
@@ -902,14 +961,28 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
     );
     const m4aBytes = concatBytes(
       isoBox("ftyp", ascii("M4A "), u32be(0)),
-      isoBox("moov", isoBox("mvhd", concatBytes(new Uint8Array(12), u32be(1000), u32be(223_000), new Uint8Array(76))), isoBox("udta", isoBox("meta", u32be(0), ilstM4a))),
+      isoBox(
+        "moov",
+        isoBox(
+          "mvhd",
+          concatBytes(
+            new Uint8Array(12),
+            u32be(1000),
+            u32be(223_000),
+            new Uint8Array(76),
+          ),
+        ),
+        isoBox("udta", isoBox("meta", u32be(0), ilstM4a)),
+      ),
     );
 
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(make206(mp3Bytes, 4_000_000)) // MP3
       .mockResolvedValueOnce(make206(mp4Bytes, 12_000_000)) // MP4
-      .mockResolvedValueOnce(make206(flacBytes, 24_000_000 + flacBytes.byteLength)) // FLAC (960 kbps)
+      .mockResolvedValueOnce(
+        make206(flacBytes, 24_000_000 + flacBytes.byteLength),
+      ) // FLAC (960 kbps)
       .mockResolvedValueOnce(make206(m4aBytes, 5_000_000)) // M4A
       .mockResolvedValueOnce(make206(mp3Bytes, 4_000_000)); // MP3 + 用户自定义标题
     vi.stubGlobal("fetch", fetchMock);
@@ -1182,8 +1255,14 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
         playbackUrl: "https://cdn.example.com/sample.wav",
       });
 
-    await InputPlatformAnalysis.Analysis("@https://radio.example.com/live.mp3", vi.fn());
-    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/sample.wav", vi.fn());
+    await InputPlatformAnalysis.Analysis(
+      "@https://radio.example.com/live.mp3",
+      vi.fn(),
+    );
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/sample.wav",
+      vi.fn(),
+    );
     expect(zeroFetch).not.toHaveBeenCalled();
     expect(showSpy).not.toHaveBeenCalled();
     expect(sent).toHaveLength(4);
@@ -1217,13 +1296,18 @@ describe("端到端用户可见文案（不 mock probeDirectMedia / ParseMediaMe
         headers: { get: () => "16" },
         body: new ReadableStream({
           start(controller) {
-            controller.enqueue(new Uint8Array([0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]));
+            controller.enqueue(
+              new Uint8Array([0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]),
+            );
             controller.close();
           },
         }),
       } as unknown as Response),
     );
-    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/broken.mp4", vi.fn());
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/broken.mp4",
+      vi.fn(),
+    );
     expect(showSpy).not.toHaveBeenCalled();
     expect(sent).toHaveLength(2);
     expect(JSON.parse(sent[0]).m).toContain(">broken>example.com · MP4>");
@@ -1280,7 +1364,8 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
   const TIMEOUT_NOTICE = "直链媒体探测超时，请检查链接有效性";
   const HEAD_RANGE = `bytes=0-${256 * 1024 - 1}`;
   /** 62.4 + 63.3 = 125.7 秒，取整 126 */
-  const VOD = "#EXTM3U\n#EXTINF:62.4,\nseg1.ts\n#EXTINF:63.3,\nseg2.ts\n#EXT-X-ENDLIST";
+  const VOD =
+    "#EXTM3U\n#EXTINF:62.4,\nseg1.ts\n#EXTINF:63.3,\nseg2.ts\n#EXT-X-ENDLIST";
   const masterTo = (uri: string) =>
     `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n${uri}`;
 
@@ -1322,13 +1407,20 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       return err;
     };
 
-    const toResponse = (req: FakeRequest, raw: string, reply: Exclude<Reply, string>) => {
+    const toResponse = (
+      req: FakeRequest,
+      raw: string,
+      reply: Exclude<Reply, string>,
+    ) => {
       const bytes =
         typeof reply.body === "string"
           ? new TextEncoder().encode(reply.body)
           : (reply.body ?? new Uint8Array(0));
       const headers = new Map(
-        Object.entries(reply.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+        Object.entries(reply.headers ?? {}).map(([k, v]) => [
+          k.toLowerCase(),
+          v,
+        ]),
       );
       if (req.route === "proxy" && reply.finalUrl) {
         headers.set("x-final-url", reply.finalUrl);
@@ -1337,7 +1429,9 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
         ok: reply.status >= 200 && reply.status < 300,
         status: reply.status,
         url: req.route === "direct" ? (reply.finalUrl ?? req.target) : raw,
-        headers: { get: (name: string) => headers.get(name.toLowerCase()) ?? null },
+        headers: {
+          get: (name: string) => headers.get(name.toLowerCase()) ?? null,
+        },
         body: new ReadableStream<Uint8Array>({
           start(controller) {
             if (bytes.byteLength > 0) controller.enqueue(bytes);
@@ -1367,7 +1461,8 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
         unexpected.push(`${req.route} ${req.method} ${req.target}`);
         return Promise.reject(new Error(`unregistered request: ${raw}`));
       }
-      const reply = typeof responder === "function" ? responder(req) : responder;
+      const reply =
+        typeof responder === "function" ? responder(req) : responder;
       if (reply === "blocked") {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
@@ -1514,7 +1609,10 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
 
   /** 交还宿站：原文照旧交给宿站原生处理，不提示、不发 */
   function expectHandedBack(originalMethod: Mock, link: string) {
-    expect(originalMethod).toHaveBeenCalledExactlyOnceWith(`@${link}`, undefined);
+    expect(originalMethod).toHaveBeenCalledExactlyOnceWith(
+      `@${link}`,
+      undefined,
+    );
     expect(showSpy).not.toHaveBeenCalled();
     expect(alertMock).not.toHaveBeenCalled();
     expect(sendSpy).not.toHaveBeenCalled();
@@ -1575,7 +1673,12 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       expectBlocked(await at(url), CORS_NOTICE);
       expect(net.requests).toEqual([
         { route: "direct", target: url, method: "GET" },
-        { route: "proxy", target: url, method: "GET", maxBytes: String(1024 * 1024) },
+        {
+          route: "proxy",
+          target: url,
+          method: "GET",
+          maxBytes: String(1024 * 1024),
+        },
       ]);
     });
 
@@ -1917,14 +2020,19 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
 
     it("无扩展名 FLV：直连 410，或直连被拦后代理 404", async () => {
       const url = "https://media.example.org/live/flv-gone";
-      const flvHead = { status: 200, headers: { "content-type": "video/x-flv" } };
+      const flvHead = {
+        status: 200,
+        headers: { "content-type": "video/x-flv" },
+      };
 
       net.proxy(url, flvHead);
       net.direct(url, { status: 410 });
       expectHandedBack(await at(url), url);
 
       fresh();
-      net.proxy(url, (req) => (req.method === "HEAD" ? flvHead : { status: 404 }));
+      net.proxy(url, (req) =>
+        req.method === "HEAD" ? flvHead : { status: 404 },
+      );
       net.direct(url, "blocked");
       expectHandedBack(await at(url), url);
       expect(videoProbeSpy).not.toHaveBeenCalled();
@@ -1933,7 +2041,10 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
     it("无扩展名音频的容器头读 404：不判失效，照常发出", async () => {
       const url = "https://cdn.example.com/media/a1b2c3d4e5f6a7b8";
       media.durations.set(url, 210);
-      net.proxy(url, { status: 200, headers: { "content-type": "audio/mpeg" } });
+      net.proxy(url, {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" },
+      });
       net.direct(url, { status: 404 });
 
       const { event } = expectSent(await at(url));
@@ -1968,7 +2079,10 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
         fresh();
         arrange();
         const originalMethod = vi.fn();
-        const pending = InputPlatformAnalysis.Analysis(`@${url}`, originalMethod);
+        const pending = InputPlatformAnalysis.Analysis(
+          `@${url}`,
+          originalMethod,
+        );
         await vi.advanceTimersByTimeAsync(8000);
         await pending;
 
@@ -2006,7 +2120,10 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
         const { event } = expectSent(await at(url));
         expect(event, ext).toMatchObject({ d: 90 });
         expect(net.requests, ext).toEqual([]);
-        expect(media.created.map((m) => m.tag), ext).toEqual([tag]);
+        expect(
+          media.created.map((m) => m.tag),
+          ext,
+        ).toEqual([tag]);
       }
     });
   });
@@ -2085,7 +2202,10 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
   describe("开了跨域的照常发出，报文不变", () => {
     it("开了跨域的显式 .flv：只发一次直连请求、不跑 <video>，按 d: 0 发出", async () => {
       const url = "https://media.example.org/live/concert.flv";
-      net.direct(url, { status: 200, body: new Uint8Array([0x46, 0x4c, 0x56]) });
+      net.direct(url, {
+        status: 200,
+        body: new Uint8Array([0x46, 0x4c, 0x56]),
+      });
 
       const { card, event } = expectSent(await at(url));
       expect(net.requests).toEqual([
@@ -2147,7 +2267,10 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
         0x02,
         ...amfStr("onMetaData"),
         0x08,
-        0, 0, 0, durationSec === undefined ? 0 : 1,
+        0,
+        0,
+        0,
+        durationSec === undefined ? 0 : 1,
       ];
       if (durationSec !== undefined) {
         const buf = new ArrayBuffer(8);
@@ -2157,10 +2280,30 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       payload.push(0x00, 0x00, 0x09);
       const len = payload.length;
       return new Uint8Array([
-        0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9,
-        0, 0, 0, 0,
-        18, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff,
-        0, 0, 0, 0, 0, 0, 0,
+        0x46,
+        0x4c,
+        0x56,
+        0x01,
+        0x05,
+        0,
+        0,
+        0,
+        9,
+        0,
+        0,
+        0,
+        0,
+        18,
+        (len >> 16) & 0xff,
+        (len >> 8) & 0xff,
+        len & 0xff,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         ...payload,
       ]);
     }
@@ -2264,10 +2407,17 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
   const WEBP_PREFIX = "data:image/webp;base64,";
   const makeWebp = (len = 2048) =>
     WEBP_PREFIX + "W".repeat(Math.max(0, len - WEBP_PREFIX.length));
-  const FAKE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+  const FAKE_JPEG = new Uint8Array([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9,
+  ]);
   const makeMp3WithCover = (title: string, artist: string, img: Uint8Array) => {
     const makeFrame = (id: string, payload: Uint8Array) =>
-      concatBytes(ascii(id), u32be(payload.byteLength), new Uint8Array([0, 0]), payload);
+      concatBytes(
+        ascii(id),
+        u32be(payload.byteLength),
+        new Uint8Array([0, 0]),
+        payload,
+      );
     const apicPayload = concatBytes(
       new Uint8Array([0]), // latin1
       ascii("image/jpeg"),
@@ -2299,7 +2449,11 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
     const moov = isoBox("moov", isoBox("udta", isoBox("meta", u32be(0), ilst)));
     return concatBytes(ftyp, moov);
   };
-  const makeFlacWithCover = (title: string, artist: string, img: Uint8Array) => {
+  const makeFlacWithCover = (
+    title: string,
+    artist: string,
+    img: Uint8Array,
+  ) => {
     const streaminfo = new Uint8Array(34);
     streaminfo[10] = (44100 >> 12) & 0xff;
     streaminfo[11] = (44100 >> 4) & 0xff;
@@ -2353,7 +2507,10 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       block(6, true, picture),
     );
   };
-  const makeRangeResponse = (bytes: Uint8Array, totalSize = bytes.byteLength): Response => {
+  const makeRangeResponse = (
+    bytes: Uint8Array,
+    totalSize = bytes.byteLength,
+  ): Response => {
     let sent = false;
     const body = {
       getReader: () => ({
@@ -2395,16 +2552,22 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
     createUrlSpy: Mock;
   }
 
-  function setupPreviewEnv(opts: {
-    webpOutput?: (canvas: { width: number; height: number }, quality?: number) => string;
-    imageBehavior?: "ok" | "error";
-    imageSize?: [number, number];
-    probeDuration?: number;
-    videoPreviewBehavior?: "ok" | "error" | "taint" | "zero" | "hang" | "delayed";
-    videoDelayMs?: number;
-    videoSize?: [number, number];
-    hlsBehavior?: "ok" | "fatal" | "zero" | "hang";
-  } = {}): PreviewTestEnv {
+  function setupPreviewEnv(
+    opts: {
+      webpOutput?: (
+        canvas: { width: number; height: number },
+        quality?: number,
+      ) => string;
+      imageBehavior?: "ok" | "error";
+      imageSize?: [number, number];
+      probeDuration?: number;
+      videoPreviewBehavior?:
+        "ok" | "error" | "taint" | "zero" | "hang" | "delayed";
+      videoDelayMs?: number;
+      videoSize?: [number, number];
+      hlsBehavior?: "ok" | "fatal" | "zero" | "hang";
+    } = {},
+  ): PreviewTestEnv {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -2418,9 +2581,11 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
     vi.spyOn(Socket.prototype, "send").mockImplementation((msg: string) => {
       sent.push(msg);
     });
-    vi.spyOn(Socket.prototype, "sendMessage").mockImplementation((msg: string) => {
-      sentMessages.push(msg);
-    });
+    vi.spyOn(Socket.prototype, "sendMessage").mockImplementation(
+      (msg: string) => {
+        sentMessages.push(msg);
+      },
+    );
     const showSpy = vi.spyOn(ShowMessage, "show").mockImplementation(() => {});
 
     let blobSeq = 0;
@@ -2452,8 +2617,7 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
 
     const createdVideos: PreviewTestEnv["createdVideos"] = [];
     const origCreateElement = document.createElement.bind(document);
-    const webpOutput =
-      opts.webpOutput ?? (() => makeWebp(2048));
+    const webpOutput = opts.webpOutput ?? (() => makeWebp(2048));
 
     vi.spyOn(document, "createElement").mockImplementation(((
       tag: string,
@@ -2661,7 +2825,12 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         originalInput: "@https://cdn.example.com/song.mp3",
       },
       resolvedUrl: "https://cdn.example.com/song.mp3",
-      probeResult: { isMedia: true, type: "music", duration: 180, format: "mp3" },
+      probeResult: {
+        isMedia: true,
+        type: "music",
+        duration: 180,
+        format: "mp3",
+      },
       cardCover: webp,
     });
     expect(data.cardCover).toBe(webp);
@@ -2673,7 +2842,12 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         originalInput: "@https://cdn.example.com/song.mp3",
       },
       resolvedUrl: "https://cdn.example.com/song.mp3",
-      probeResult: { isMedia: true, type: "music", duration: 180, format: "mp3" },
+      probeResult: {
+        isMedia: true,
+        type: "music",
+        duration: 180,
+        format: "mp3",
+      },
       cardCover: "   ",
     });
     expect("cardCover" in blank).toBe(false);
@@ -2743,7 +2917,10 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
           ),
       );
 
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/bad.mp3", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/bad.mp3",
+        vi.fn(),
+      );
 
       expect(env.sent, badMode).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m, badMode).toContain(`>${AUDIO_COVER}>`);
@@ -2762,7 +2939,11 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       isoBox(
         "meta",
         u32be(0),
-        isoBox("ilst", makeIlstText("©nam", "超长头部曲"), makeIlstText("©ART", "头部歌手")),
+        isoBox(
+          "ilst",
+          makeIlstText("©nam", "超长头部曲"),
+          makeIlstText("©ART", "头部歌手"),
+        ),
       ),
     );
     const largeMoovTotal = 360 * 1024;
@@ -2778,11 +2959,16 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       .mockResolvedValueOnce(makeRangeResponse(headBuf, totalSize));
     vi.stubGlobal("fetch", fetchMock);
 
-    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/huge.m4a", vi.fn());
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/huge.m4a",
+      vi.fn(),
+    );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(env.sent).toHaveLength(2);
-    expect(JSON.parse(env.sent[0]).m).toContain(`>超长头部曲>头部歌手>${AUDIO_COVER}>`);
+    expect(JSON.parse(env.sent[0]).m).toContain(
+      `>超长头部曲>头部歌手>${AUDIO_COVER}>`,
+    );
     expect(env.createUrlSpy).not.toHaveBeenCalled();
     expect(env.showSpy).not.toHaveBeenCalled();
   });
@@ -2793,14 +2979,19 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       const env = setupPreviewEnv({ probeDuration: 120 });
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
 
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/movie.mp4", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/movie.mp4",
+        vi.fn(),
+      );
 
       expect(env.sent).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(2048)}>`);
       expect(JSON.parse(env.sent[1].slice(2)).c).toBe(
         "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
       );
-      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      const previewVideo = env.createdVideos.find(
+        (v) => v.crossOrigin === "anonymous",
+      );
       expect(previewVideo?.currentTimeHistory).toEqual([2]);
       expect(previewVideo?.cleaned).toBe(true);
     }
@@ -2810,7 +3001,8 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       vi.restoreAllMocks();
       resetWebpCanvasExportSupportCache();
       const env = setupPreviewEnv({ hlsBehavior: "ok" });
-      const liveM3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n";
+      const liveM3u8 =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n";
       vi.stubGlobal(
         "fetch",
         vi.fn().mockResolvedValueOnce({
@@ -2822,14 +3014,19 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         } as unknown as Response),
       );
 
-      await InputPlatformAnalysis.Analysis("@https://live.example.com/ch.m3u8", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://live.example.com/ch.m3u8",
+        vi.fn(),
+      );
 
       expect(env.sent).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(2048)}>`);
       expect(JSON.parse(env.sent[1].slice(2)).c).toBe(
         "s://r.iirose.com/i/26/12/3/3/4911-CG.jpg",
       );
-      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      const previewVideo = env.createdVideos.find(
+        (v) => v.crossOrigin === "anonymous",
+      );
       expect(previewVideo?.currentTimeHistory).toEqual([]);
       expect(previewVideo?.cleaned).toBe(true);
     }
@@ -2883,7 +3080,9 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       expect(env.sent, label).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m, label).toContain(`>${expectedCover}>`);
       expect(env.showSpy, label).not.toHaveBeenCalled();
-      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      const previewVideo = env.createdVideos.find(
+        (v) => v.crossOrigin === "anonymous",
+      );
       expect(previewVideo?.cleaned, label).toBe(true);
     }
 
@@ -2902,7 +3101,10 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         } as unknown as Response),
       );
 
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/show.flv", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/show.flv",
+        vi.fn(),
+      );
 
       expect(env.sent).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
@@ -2923,7 +3125,10 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       });
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
 
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/step.webm", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/step.webm",
+        vi.fn(),
+      );
 
       expect(env.sent).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m).toContain(`>${makeWebp(9000)}>`);
@@ -2949,7 +3154,9 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       expect(env.sent).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
       expect(env.showSpy).not.toHaveBeenCalled();
-      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      const previewVideo = env.createdVideos.find(
+        (v) => v.crossOrigin === "anonymous",
+      );
       expect(previewVideo?.cleaned).toBe(true);
     }
 
@@ -3030,9 +3237,15 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       const env = setupPreviewEnv();
       env.setMode("silent");
       const mp3Bytes = makeMp3WithCover("静默曲", "歌手", FAKE_JPEG);
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(makeRangeResponse(mp3Bytes)));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(makeRangeResponse(mp3Bytes)),
+      );
 
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/silent.mp3", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/silent.mp3",
+        vi.fn(),
+      );
 
       expect(env.createUrlSpy).not.toHaveBeenCalled();
       expect(env.sent).toHaveLength(1);
@@ -3040,9 +3253,14 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
 
       env.sent.length = 0;
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/silent.webm", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/silent.webm",
+        vi.fn(),
+      );
 
-      expect(env.createdVideos.filter((v) => v.crossOrigin === "anonymous")).toHaveLength(0);
+      expect(
+        env.createdVideos.filter((v) => v.crossOrigin === "anonymous"),
+      ).toHaveLength(0);
       expect(env.sent).toHaveLength(1);
       expect(env.sent[0].startsWith("&1")).toBe(true);
     }
@@ -3055,9 +3273,15 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         webpOutput: () => "data:image/png;base64,iVBORw0KGgo=",
       });
       const mp3Bytes = makeMp3WithCover("Safari曲", "歌手", FAKE_JPEG);
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(makeRangeResponse(mp3Bytes)));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(makeRangeResponse(mp3Bytes)),
+      );
 
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/safari.mp3", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/safari.mp3",
+        vi.fn(),
+      );
 
       expect(env.createUrlSpy).not.toHaveBeenCalled();
       expect(env.sent).toHaveLength(2);
@@ -3065,9 +3289,14 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
 
       env.sent.length = 0;
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no range")));
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/safari.webm", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/safari.webm",
+        vi.fn(),
+      );
 
-      expect(env.createdVideos.filter((v) => v.crossOrigin === "anonymous")).toHaveLength(0);
+      expect(
+        env.createdVideos.filter((v) => v.crossOrigin === "anonymous"),
+      ).toHaveLength(0);
       expect(env.sent).toHaveLength(2);
       expect(JSON.parse(env.sent[0]).m).toContain(`>${VIDEO_COVER}>`);
     }
@@ -3145,13 +3374,20 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         body: { cancel: vi.fn(async () => {}) },
       } as unknown as Response),
     );
-    await InputPlatformAnalysis.Analysis("@https://cdn.example.com/dead.mp4", vi.fn());
+    await InputPlatformAnalysis.Analysis(
+      "@https://cdn.example.com/dead.mp4",
+      vi.fn(),
+    );
     expect(envBlock.sent).toHaveLength(0);
     expect(envBlock.showSpy).toHaveBeenCalledWith("直链已失效（404）");
-    expect(envBlock.createdVideos.filter((v) => v.crossOrigin === "anonymous")).toHaveLength(0);
+    expect(
+      envBlock.createdVideos.filter((v) => v.crossOrigin === "anonymous"),
+    ).toHaveLength(0);
 
     // 网易云旧平台无回归：不经直链预览提取，照旧走 NetEasePlatform.MOD
-    const modSpy = vi.spyOn(NetEasePlatform, "MOD").mockResolvedValue(undefined as any);
+    const modSpy = vi
+      .spyOn(NetEasePlatform, "MOD")
+      .mockResolvedValue(undefined as any);
     vi.spyOn(NetEasePlatform, "getNeteasePlatformData").mockResolvedValue([
       {
         title: "晴天",
@@ -3166,7 +3402,9 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       vi.fn(),
     );
     expect(modSpy).toHaveBeenCalledOnce();
-    expect(modSpy.mock.calls[0][0].coverImg).toBe("https://p1.music.126.net/cover.jpg");
+    expect(modSpy.mock.calls[0][0].coverImg).toBe(
+      "https://p1.music.126.net/cover.jpg",
+    );
   });
 
   it("probeDuration=0 时复用容器 mvhd 时长计算视频抽帧 seek，无扩展名音频/视频/HLS 直链均可出卡片预览图", async () => {
@@ -3186,7 +3424,11 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
           isoBox("mvhd", mvhd15),
           isoBox(
             "udta",
-            isoBox("meta", u32be(0), isoBox("ilst", makeIlstText("©nam", "短片"))),
+            isoBox(
+              "meta",
+              u32be(0),
+              isoBox("ilst", makeIlstText("©nam", "短片")),
+            ),
           ),
         ),
       );
@@ -3195,15 +3437,22 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
         vi.fn().mockResolvedValueOnce(makeRangeResponse(mp4WithMvhd)),
       );
 
-      await InputPlatformAnalysis.Analysis("@https://cdn.example.com/short.mp4", vi.fn());
+      await InputPlatformAnalysis.Analysis(
+        "@https://cdn.example.com/short.mp4",
+        vi.fn(),
+      );
 
       expect(env.sent).toHaveLength(2);
-      expect(JSON.parse(env.sent[0]).m).toContain(`>短片>example.com · MP4>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[0]).m).toContain(
+        `>短片>example.com · MP4>${makeWebp(2048)}>`,
+      );
       expect(JSON.parse(env.sent[1].slice(2))).toMatchObject({
         d: 15,
         c: "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
       });
-      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      const previewVideo = env.createdVideos.find(
+        (v) => v.crossOrigin === "anonymous",
+      );
       expect(previewVideo?.currentTimeHistory).toEqual([1.5]);
       expect(previewVideo?.cleaned).toBe(true);
     }
@@ -3236,7 +3485,9 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       await InputPlatformAnalysis.Analysis(`@${url}`, vi.fn());
 
       expect(env.sent).toHaveLength(2);
-      expect(JSON.parse(env.sent[0]).m).toContain(`>签名音频>歌手甲>${makeWebp(2048)}>`);
+      expect(JSON.parse(env.sent[0]).m).toContain(
+        `>签名音频>歌手甲>${makeWebp(2048)}>`,
+      );
       expect(JSON.parse(env.sent[1].slice(2))).toMatchObject({
         s: "s://cdn.example.com/signed/audio-blob#ext=.mp3",
         o: "s://cdn.example.com/signed/audio-blob",
@@ -3275,7 +3526,9 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       expect(JSON.parse(env.sent[1].slice(2)).c).toBe(
         "s://r.iirose.com/i/26/12/3/3/4908-O6.jpg",
       );
-      const previewVideo = env.createdVideos.find((v) => v.crossOrigin === "anonymous");
+      const previewVideo = env.createdVideos.find(
+        (v) => v.crossOrigin === "anonymous",
+      );
       expect(previewVideo?.src).toBe(url);
       expect(previewVideo?.currentTimeHistory).toEqual([2]);
       expect(previewVideo?.cleaned).toBe(true);
@@ -3287,7 +3540,8 @@ describe("Entry 7 端到端：聊天卡片 ≤ 10 KiB WebP 预览图与双封面
       resetWebpCanvasExportSupportCache();
       const env = setupPreviewEnv({ hlsBehavior: "ok" });
       const url = "https://stream.example.com/signed/hls-blob";
-      const liveM3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n";
+      const liveM3u8 =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg1.ts\n";
       vi.stubGlobal(
         "fetch",
         vi.fn((_input: unknown, init?: RequestInit) => {

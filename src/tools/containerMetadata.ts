@@ -96,9 +96,7 @@ function readUint16BE(bytes: Uint8Array, offset: number): number {
 }
 
 function readUint24BE(bytes: Uint8Array, offset: number): number {
-  return (
-    (bytes[offset] << 16) | (bytes[offset + 1] << 8) | bytes[offset + 2]
-  );
+  return (bytes[offset] << 16) | (bytes[offset + 1] << 8) | bytes[offset + 2];
 }
 
 function readUint32BE(bytes: Uint8Array, offset: number): number {
@@ -137,7 +135,10 @@ function readUint64BE(bytes: Uint8Array, offset: number): number | undefined {
   return hi * 0x100000000 + lo;
 }
 
-function readSynchsafe32(bytes: Uint8Array, offset: number): number | undefined {
+function readSynchsafe32(
+  bytes: Uint8Array,
+  offset: number,
+): number | undefined {
   const b0 = bytes[offset];
   const b1 = bytes[offset + 1];
   const b2 = bytes[offset + 2];
@@ -205,10 +206,18 @@ function decodeUtf16WithBom(
   return decodeUtf16(bytes, start, end, false);
 }
 
-function sniffImageMime(bytes: Uint8Array, start: number, end: number): string | undefined {
+function sniffImageMime(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): string | undefined {
   const len = end - start;
   if (len < 4) return undefined;
-  if (bytes[start] === 0xff && bytes[start + 1] === 0xd8 && bytes[start + 2] === 0xff) {
+  if (
+    bytes[start] === 0xff &&
+    bytes[start + 1] === 0xd8 &&
+    bytes[start + 2] === 0xff
+  ) {
     return "image/jpeg";
   }
   if (
@@ -254,7 +263,11 @@ function normalizeImageMime(
 ): string | undefined {
   const normalized = (rawMime || "").trim().toLowerCase();
   if (normalized === "-->") return undefined; // 外部链接而非内嵌字节
-  if (normalized === "image/jpg" || normalized === "jpg" || normalized === "jpeg") {
+  if (
+    normalized === "image/jpg" ||
+    normalized === "jpg" ||
+    normalized === "jpeg"
+  ) {
     return "image/jpeg";
   }
   if (normalized === "png") return "image/png";
@@ -267,12 +280,12 @@ function normalizeImageMime(
 function hasAnyTag(tags: DirectMediaContainerTags): boolean {
   return Boolean(
     tags.title ||
-      tags.artist ||
-      tags.album ||
-      tags.bitRate ||
-      tags.duration ||
-      tags.sampleRate ||
-      tags.cover,
+    tags.artist ||
+    tags.album ||
+    tags.bitRate ||
+    tags.duration ||
+    tags.sampleRate ||
+    tags.cover,
   );
 }
 
@@ -314,7 +327,10 @@ function finalizeTags(
   return hasAnyTag(out) ? out : undefined;
 }
 
-function concatUint8Arrays(chunks: Uint8Array[], totalLength: number): Uint8Array {
+function concatUint8Arrays(
+  chunks: Uint8Array[],
+  totalLength: number,
+): Uint8Array {
   if (chunks.length === 0) return new Uint8Array(0);
   if (chunks.length === 1 && chunks[0].byteLength === totalLength) {
     return chunks[0];
@@ -390,7 +406,8 @@ export function parseVorbisComment(
   start: number,
   end: number,
 ): Pick<DirectMediaContainerTags, "title" | "artist" | "album"> {
-  const result: Pick<DirectMediaContainerTags, "title" | "artist" | "album"> = {};
+  const result: Pick<DirectMediaContainerTags, "title" | "artist" | "album"> =
+    {};
   const limit = Math.min(end, bytes.length);
   let pos = start;
   if (pos + 4 > limit) return result;
@@ -483,7 +500,11 @@ function removeUnsync(src: Uint8Array): Uint8Array {
   return out.subarray(0, j);
 }
 
-function isValidId3FrameId(bytes: Uint8Array, offset: number, len: number): boolean {
+function isValidId3FrameId(
+  bytes: Uint8Array,
+  offset: number,
+  len: number,
+): boolean {
   if (offset + len > bytes.length) return false;
   for (let i = 0; i < len; i++) {
     const c = bytes[offset + i];
@@ -594,7 +615,12 @@ function parseId3PictureFrame(
   pos = descEnd + (isUtf16 ? 2 : 1);
 
   if (pos >= payload.byteLength) return undefined;
-  const mimeType = normalizeImageMime(rawMime, payload, pos, payload.byteLength);
+  const mimeType = normalizeImageMime(
+    rawMime,
+    payload,
+    pos,
+    payload.byteLength,
+  );
   if (!mimeType) return undefined;
 
   return {
@@ -661,7 +687,8 @@ function parseId3v2At(
   } else if (majorVersion === 4 && (flags & 0x40) !== 0) {
     if (pos + 4 > bodyLen) return { tags: {}, tagTotalBytes };
     const extSize = readSynchsafe32(body, pos);
-    if (extSize === undefined || extSize < 6) return { tags: {}, tagTotalBytes };
+    if (extSize === undefined || extSize < 6)
+      return { tags: {}, tagTotalBytes };
     pos += extSize;
     if (pos > bodyLen) return { tags: {}, tagTotalBytes };
   }
@@ -716,8 +743,7 @@ function parseId3v2At(
     const isArtist = frameId === "TPE1" || frameId === "TP1";
     const isAlbumArtist = frameId === "TPE2" || frameId === "TP2";
     const isAlbum = frameId === "TALB" || frameId === "TAL";
-    const isPic =
-      includeCover && (frameId === "APIC" || frameId === "PIC");
+    const isPic = includeCover && (frameId === "APIC" || frameId === "PIC");
 
     if (!isTitle && !isArtist && !isAlbumArtist && !isAlbum && !isPic) {
       if (isFrameTruncated) break;
@@ -743,7 +769,10 @@ function parseId3v2At(
     }
 
     let payload = body.subarray(payloadStart, availEnd);
-    if (majorVersion === 4 && ((frameFlags2 & 0x02) !== 0 || (flags & 0x80) !== 0)) {
+    if (
+      majorVersion === 4 &&
+      ((frameFlags2 & 0x02) !== 0 || (flags & 0x80) !== 0)
+    ) {
       payload = removeUnsync(payload);
     }
 
@@ -857,7 +886,8 @@ function parseMpegFrameHeaderAt(
   let samplesPerFrame: number;
   if (layerBits === 3) {
     // Layer I
-    frameLength = (Math.floor((12 * bitRate * 1000) / sampleRate) + padding) * 4;
+    frameLength =
+      (Math.floor((12 * bitRate * 1000) / sampleRate) + padding) * 4;
     samplesPerFrame = 384;
   } else if (layerBits === 2) {
     // Layer II
@@ -941,7 +971,9 @@ function parseMpegAudioInfo(
           if (totalFrames && totalFrames > 0) {
             duration = (totalFrames * frame.samplesPerFrame) / frame.sampleRate;
             if (totalAudioBytes && totalAudioBytes > 0 && duration > 0) {
-              const avgKbps = Math.round((totalAudioBytes * 8) / duration / 1000);
+              const avgKbps = Math.round(
+                (totalAudioBytes * 8) / duration / 1000,
+              );
               if (avgKbps > 0) bitRate = avgKbps;
             }
           }
@@ -1264,7 +1296,11 @@ function parseStsdAudioInfo(
     if (!entry) break;
     const entryEnd = Math.min(entry.boxEnd, end);
 
-    if (entry.type === "mp4a" || entry.type === "alac" || entry.type === "fLaC") {
+    if (
+      entry.type === "mp4a" ||
+      entry.type === "alac" ||
+      entry.type === "fLaC"
+    ) {
       // AudioSampleEntry：按 QuickTime Sound Sample Description version (0 / 1 / 2) 解析采样率与子 box 起点
       if (entry.contentStart + 28 <= entryEnd) {
         const version = readUint16BE(bytes, entry.contentStart + 8);
@@ -1286,7 +1322,10 @@ function parseStsdAudioInfo(
           }
         } else if (version === 2) {
           if (entry.contentStart + 64 <= entryEnd) {
-            const sizeOfStructOnly = readUint32BE(bytes, entry.contentStart + 28);
+            const sizeOfStructOnly = readUint32BE(
+              bytes,
+              entry.contentStart + 28,
+            );
             const rawSr = new DataView(
               bytes.buffer,
               bytes.byteOffset + entry.contentStart + 32,
@@ -1302,7 +1341,11 @@ function parseStsdAudioInfo(
           }
         }
 
-        for (let c = 0; childPos >= 0 && c < 32 && childPos + 8 <= entryEnd; c++) {
+        for (
+          let c = 0;
+          childPos >= 0 && c < 32 && childPos + 8 <= entryEnd;
+          c++
+        ) {
           const child = readIsoBoxHeader(bytes, childPos, entryEnd);
           if (!child) break;
           const childEnd = Math.min(child.boxEnd, entryEnd);
@@ -1333,7 +1376,14 @@ function parseIlstDataAtom(
   bytes: Uint8Array,
   itemStart: number,
   itemEnd: number,
-): { typeIndicator: number; valueStart: number; valueEnd: number; truncated: boolean } | undefined {
+):
+  | {
+      typeIndicator: number;
+      valueStart: number;
+      valueEnd: number;
+      truncated: boolean;
+    }
+  | undefined {
   let pos = itemStart;
   for (let i = 0; i < 16 && pos + 8 <= itemEnd; i++) {
     const child = readIsoBoxHeader(bytes, pos, itemEnd);
@@ -1414,7 +1464,10 @@ function parseIlstBox(
     else if (qtKeys && qtKeys.size > 0) {
       const idx = readUint32BE(bytes, pos + 4);
       const qtKey = qtKeys.get(idx)?.toLowerCase();
-      if (qtKey === "com.apple.quicktime.title" || qtKey === "com.apple.quicktime.displayname") {
+      if (
+        qtKey === "com.apple.quicktime.title" ||
+        qtKey === "com.apple.quicktime.displayname"
+      ) {
         field = "title";
       } else if (
         qtKey === "com.apple.quicktime.artist" ||
@@ -1430,13 +1483,21 @@ function parseIlstBox(
       const dataAtom = parseIlstDataAtom(bytes, item.contentStart, itemEnd);
       if (dataAtom) {
         if (field === "cover") {
-          if (!dataAtom.truncated && !tags.cover && dataAtom.valueEnd > dataAtom.valueStart) {
+          if (
+            !dataAtom.truncated &&
+            !tags.cover &&
+            dataAtom.valueEnd > dataAtom.valueStart
+          ) {
             let mimeType: string | undefined;
             if (dataAtom.typeIndicator === 13) mimeType = "image/jpeg";
             else if (dataAtom.typeIndicator === 14) mimeType = "image/png";
             else if (dataAtom.typeIndicator === 27) mimeType = "image/bmp";
             else {
-              mimeType = sniffImageMime(bytes, dataAtom.valueStart, dataAtom.valueEnd);
+              mimeType = sniffImageMime(
+                bytes,
+                dataAtom.valueStart,
+                dataAtom.valueEnd,
+              );
             }
             if (mimeType) {
               tags.cover = {
@@ -1506,7 +1567,14 @@ function parseMetaBox(
     if (child.type === "keys") {
       qtKeys = parseKeysBox(bytes, child.contentStart, childEnd);
     } else if (child.type === "ilst") {
-      parseIlstBox(bytes, child.contentStart, childEnd, tags, includeCover, qtKeys);
+      parseIlstBox(
+        bytes,
+        child.contentStart,
+        childEnd,
+        tags,
+        includeCover,
+        qtKeys,
+      );
     }
     pos = child.boxEnd;
   }
@@ -1724,11 +1792,20 @@ function parseIsoTailSlice(
     if (!box) continue;
     if (box.boxEnd > tailBytes.length + 16) continue;
     const availEnd = Math.min(box.boxEnd, tailBytes.length);
-    if (!hasKnownBoxAt(tailBytes, box.contentStart, availEnd, KNOWN_MOOV_CHILDREN)) {
+    if (
+      !hasKnownBoxAt(tailBytes, box.contentStart, availEnd, KNOWN_MOOV_CHILDREN)
+    ) {
       continue;
     }
     const tags: DirectMediaContainerTags = {};
-    walkMoovContainer(tailBytes, box.contentStart, availEnd, tags, includeCover, 0);
+    walkMoovContainer(
+      tailBytes,
+      box.contentStart,
+      availEnd,
+      tags,
+      includeCover,
+      0,
+    );
     const finalized = finalizeTags(tags);
     if (finalized) return finalized;
   }
@@ -1947,9 +2024,18 @@ export function parseOggMetadata(
   let currentChunks: Uint8Array[] = [];
   let currentLen = 0;
 
-  const processPacket = (pkt: Uint8Array, serial: number, isBos: boolean): void => {
+  const processPacket = (
+    pkt: Uint8Array,
+    serial: number,
+    isBos: boolean,
+  ): void => {
     if (codec === null) {
-      if (isBos && pkt.byteLength >= 30 && pkt[0] === 0x01 && startsWithAscii(pkt.subarray(1), "vorbis")) {
+      if (
+        isBos &&
+        pkt.byteLength >= 30 &&
+        pkt[0] === 0x01 &&
+        startsWithAscii(pkt.subarray(1), "vorbis")
+      ) {
         const vorbisVersion = readUint32LE(pkt, 7);
         if (vorbisVersion !== 0) return;
         codec = "vorbis";
@@ -1961,7 +2047,11 @@ export function parseOggMetadata(
           const kbps = Math.round(bitrateNominal / 1000);
           if (kbps > 0) tags.bitRate = kbps;
         }
-      } else if (isBos && pkt.byteLength >= 19 && startsWithAscii(pkt, "OpusHead")) {
+      } else if (
+        isBos &&
+        pkt.byteLength >= 19 &&
+        startsWithAscii(pkt, "OpusHead")
+      ) {
         codec = "opus";
         targetSerial = serial;
         const inputSampleRate = readUint32LE(pkt, 12);
@@ -1972,13 +2062,22 @@ export function parseOggMetadata(
 
     if (commentParsed || serial !== targetSerial) return;
 
-    if (codec === "vorbis" && pkt.byteLength > 7 && pkt[0] === 0x03 && startsWithAscii(pkt.subarray(1), "vorbis")) {
+    if (
+      codec === "vorbis" &&
+      pkt.byteLength > 7 &&
+      pkt[0] === 0x03 &&
+      startsWithAscii(pkt.subarray(1), "vorbis")
+    ) {
       const vc = parseVorbisComment(pkt, 7, pkt.byteLength);
       if (vc.title) tags.title = vc.title;
       if (vc.artist) tags.artist = vc.artist;
       if (vc.album) tags.album = vc.album;
       commentParsed = true;
-    } else if (codec === "opus" && pkt.byteLength > 8 && startsWithAscii(pkt, "OpusTags")) {
+    } else if (
+      codec === "opus" &&
+      pkt.byteLength > 8 &&
+      startsWithAscii(pkt, "OpusTags")
+    ) {
       const vc = parseVorbisComment(pkt, 8, pkt.byteLength);
       if (vc.title) tags.title = vc.title;
       if (vc.artist) tags.artist = vc.artist;
@@ -2095,7 +2194,9 @@ interface RangeFetchResult {
   finalUrl?: string;
 }
 
-function parseNonNegativeInt(raw: string | null | undefined): number | undefined {
+function parseNonNegativeInt(
+  raw: string | null | undefined,
+): number | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return undefined;
@@ -2136,7 +2237,9 @@ async function readResponseCapped(
       return err;
     };
 
-    const readChunkWithAbort = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
+    const readChunkWithAbort = (): Promise<
+      ReadableStreamReadResult<Uint8Array>
+    > => {
       if (signal.aborted) return Promise.reject(abortError());
       return new Promise((resolve, reject) => {
         const onAbort = () => {
@@ -2260,8 +2363,8 @@ function buildRangeResult(
 
   // HTTP 200：上游无视 Range，后续绝不发尾部 Range
   const upstreamTotal = proxyTruncated
-    ? proxyContentLen ?? hintContentLength
-    : proxyContentLen ?? contentLen ?? hintContentLength;
+    ? (proxyContentLen ?? hintContentLength)
+    : (proxyContentLen ?? contentLen ?? hintContentLength);
   const isCompleteFile =
     !proxyTruncated &&
     (reachedEof
@@ -2312,9 +2415,7 @@ async function fetchSingleRange(params: {
   ): Promise<{ result?: RangeFetchResult; stopFallback?: boolean }> => {
     if (signal.aborted) return { stopFallback: true };
     const targetUrl =
-      transport === "proxy"
-        ? buildCorsProxyUrl(url, corsProxy, maxBytes)
-        : url;
+      transport === "proxy" ? buildCorsProxyUrl(url, corsProxy, maxBytes) : url;
 
     let res: Response;
     try {
@@ -2614,7 +2715,11 @@ export async function probeContainerMetadata(
               headScan.nextTopLevelOffset >= actualTailStart
                 ? headScan.nextTopLevelOffset - actualTailStart
                 : undefined;
-            const tailTags = parseIsoTailSlice(tail.bytes, includeCover, knownRel);
+            const tailTags = parseIsoTailSlice(
+              tail.bytes,
+              includeCover,
+              knownRel,
+            );
             if (tailTags) {
               return finalizeTags({ ...tags, ...tailTags });
             }

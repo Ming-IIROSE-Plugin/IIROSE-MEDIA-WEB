@@ -162,8 +162,7 @@ const HTTP_URL_REGEX =
 const KNOWN_DOMAIN_URL_REGEX =
   /(?:www\.)?(?:bilibili\.com|b23\.tv|music\.163\.com|163cn\.tv)[^\s"'<>\u4e00-\u9fa5\)\]\}（）《》【】“”‘’，。！？：]+/gi;
 
-const TRAILING_URL_PUNCT_REGEX =
-  /[\)\]\}\>,\.;（）《》【】“”‘’，。！？：]+$/;
+const TRAILING_URL_PUNCT_REGEX = /[\)\]\}\>,\.;（）《》【】“”‘’，。！？：]+$/;
 
 const BRACKET_PAIRS: ReadonlyArray<[string, string]> = [
   ["(", ")"],
@@ -189,7 +188,10 @@ function countChar(str: string, ch: string): number {
 }
 
 function cleanNaturalTitleSegment(rawSegment: string): string {
-  let s = rawSegment.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  let s = rawSegment
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!s) return "";
 
   let changed = true;
@@ -254,7 +256,9 @@ function collectUrlSpans(text: string): Array<{ start: number; end: number }> {
       if (!cleaned) continue;
       const start = m.index;
       const end = start + cleaned.length;
-      if (!spans.some((existing) => start < existing.end && end > existing.start)) {
+      if (
+        !spans.some((existing) => start < existing.end && end > existing.start)
+      ) {
         spans.push({ start, end });
       }
     }
@@ -291,8 +295,7 @@ export class UrlExtractor {
   /**
    * 常见音视频扩展名正则（支持 .m4v / .opus / .oga；明确不支持的媒体扩展名直接拦下提示，不列 .ts 以免误拦代码链接）
    */
-  private static audioExtRegex =
-    /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|weba)$/i;
+  private static audioExtRegex = /\.(mp3|wav|m4a|ogg|oga|opus|flac|aac|weba)$/i;
   private static videoExtRegex = /\.(mp4|m3u8|webm|flv|mov|m4v|mkv)$/i;
   private static unsupportedExtRegex =
     /\.(mpd|wma|ape|amr|dsf|dff|wmv|avi|rmvb|rm|mid|midi)$/i;
