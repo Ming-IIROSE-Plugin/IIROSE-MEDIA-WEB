@@ -19,7 +19,7 @@ risk: medium
 
 ## Description
 
-承接 2026-12-07 对 `epic-direct-link-playback` 的二轮全量审查（五镜头、57 条发现，全量存于 [review-findings-2026-12-07.md](review-findings-2026-12-07.md)）：按维护者采纳的推荐顺序，先关掉 Cors-Anywhere 转发函数的三个线上风险并补 `buildCorsProxyUrl` 两臂单测，再把与实际可播性相拧的五项判定决策交维护者重审落地，然后清掉直链管线三类已知误伤，最后把 Epic 13 文档的四类内容归位并统一行文（纯编辑）。Epic 13 九票保持 built 待结项，本 epic 不重开其已验收行为。
+承接 2026-12-07 对 `epic-direct-link-playback` 的二轮全量审查（五镜头、57 条发现，全量存于 [review-findings-2026-12-07.md](review-findings-2026-12-07.md)）：按维护者采纳的推荐顺序，先关掉 Cors-Anywhere 转发函数的三个线上风险并补 `buildCorsProxyUrl` 两臂单测，再按维护者 2026-12-07 拍板的五项判定决策落地，然后清掉直链管线三类已知误伤，最后把 Epic 13 文档的四类内容归位并统一行文（纯编辑）。Epic 13 九票保持 built 待结项，本 epic 不重开其已验收行为。
 
 ## Outcome
 
@@ -66,10 +66,10 @@ risk: medium
 
 ## Notes
 
-- Decision: 2026-12-07 维护者按审查推荐执行（先修代理韧性 → 再拍板判定 → 顺手修管线 → 文档归位）；五项判定决策仍逐一等维护者点头（推荐倾向已记入下列 Open question）。
+- Decision: 2026-12-07 维护者按审查推荐执行（先修代理韧性 → 再拍板判定 → 顺手修管线 → 文档归位）；五项判定决策已全部按推荐拍板（见下列各条）。
 - Decision: 2026-12-07 新开本 epic 承接二轮审查发现，不续写 Epic 13（其 1→…→6 的「Refactor sweep 始终收尾」不变量不破坏，九票保持 built 待结项）。
-- Open question: FLV 200-非 FLV 内容如何处置——拦下提示（新文案）或按直播 21600 兜底？推荐拦下（与 13.9「播不了不发」一致）；等维护者在 Entry 2 拍板。
-- Open question: 直连与代理都读不到的 HLS 是否拦下并提示？推荐拦下（hls.js 同样读不到，照发必是死点播）；等维护者在 Entry 2 拍板。
-- Open question: 经代理（机房出口 IP）拿到的 404/410 是否仅 direct 确认才判失效？推荐是（geo-404 误杀可播直链）；等维护者在 Entry 2 拍板。
-- Open question: HEAD 降级状态码名单扩到哪些？推荐加 429 与 500/502/503（HEAD 有毛病 GET 正常的服务器模式真实存在）；等维护者在 Entry 2 拍板。
-- Open question: m3u8 直连读取是否加内存上限、上限多少？推荐读前校验 content-length 或 reader 封顶 1 MiB 与代理路径对齐（推翻 2026-12-03「不设上限」决策需维护者确认）；等维护者在 Entry 2 拍板。
+- Decision: 2026-12-07 FLV 200-非 FLV 内容拦下提示、不再按 `d:0` 发出（新文案在 14.2 细化时定稿，沿用 `EXPERIENCE.md` notice 风格；13.9 钉的 `d:0` 期望测试同步改）。
+- Decision: 2026-12-07 直连与代理都读不到的 HLS 拦下并提示，不再照发（hls.js 同样读不到，照发必是死点播；覆盖 12-03「双读不到照发」对 HLS 的部分）。
+- Decision: 2026-12-07 经代理（机房出口 IP）拿到的 404/410 不再计入失效，仅 direct 确认的 404/410 允许 blocked（防 geo-404 误杀可播直链）。
+- Decision: 2026-12-07 HEAD 降级状态码名单在 403/404/405/501 基础上扩 429 与 500/502/503。
+- Decision: 2026-12-07 m3u8 直连读取加内存上限（读前校验 content-length 或 reader 封顶 1 MiB 与代理路径对齐，具体机制 14.2 实现定）；推翻 2026-12-03「直连不设上限」决策，矩阵 §4.4 随 14.2/14.4 更新。
