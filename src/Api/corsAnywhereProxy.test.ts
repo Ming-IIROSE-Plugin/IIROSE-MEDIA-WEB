@@ -1,7 +1,15 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import net, { type AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const require = createRequire(import.meta.url);
 
@@ -24,6 +32,9 @@ const proxyModule = require("../../cloud/cors-anywhere/app.js") as {
     headersTimeoutMs?: number;
   }) => Handler;
   isBlockedAddress: (ip: unknown) => boolean;
+  parseBody: (req: {
+    on: (ev: string, fn: (arg?: unknown) => void) => void;
+  }) => Promise<string>;
   DEFAULT_RANGE_FALLBACK_MAX_BYTES: number;
   MAX_ALLOWED_MAX_BYTES: number;
   DEFAULT_BODY_MAX_BYTES: number;
@@ -1255,6 +1266,23 @@ describe("cloud/cors-anywhere/app.js", () => {
   });
 
   describe("客户端断开（res 守卫）", () => {
+    it("parseBody 的 close-reject 守卫：只发 close 不发 error 的请求也即刻 settle（删守卫即红）", async () => {
+      // 直接驱动内部 parseBody（导出仅供单测）：真实 Node 上 error("aborted") 通常先到，
+      // 这里构造 close-only 形态钉死守卫本身——删掉 req.on("close", reject) 该用例必红
+      const fakeReq: {
+        on: (ev: string, fn: (arg?: unknown) => void) => void;
+      } & {
+        emit: (ev: string) => boolean;
+      } = new (await import("node:events")).EventEmitter();
+      const pending = proxyModule.parseBody(fakeReq);
+      const settled = pending.then(
+        () => "resolved",
+        (err: Error) => `rejected:${err.message}`,
+      );
+      fakeReq.emit("close");
+      expect(await settled).toBe("rejected:client disconnected mid-body");
+    });
+
     it("客户端在响应发出前断开：上游立即销毁、不再继续拉，且无未处理 error", async () => {
       const req = http.request(
         new URL(proxyPath(`${baseA}/infinite-stream`), localProxy),
@@ -1274,6 +1302,55 @@ describe("cloud/cors-anywhere/app.js", () => {
       // 本用例直接证明的是：上游已作废（abortedPaths 记录）且分片计数冻结。「不向死连接
       // 写」由结构保证兜住——discardUpstream 先 settle，finish 及其写路径不再可达；res 上
       // 的 error 空监听防进程级崩溃（它会吞掉这类错误，故用例通过不构成「零写入」的证明）。
+    });
+
+    it("客户端在 POST body 上传中途断开：parseBody 即刻 settle、外层 catch 收口，不再挂起到网关超时", async () => {
+      const logs: string[] = [];
+      const logSpy = vi
+        .spyOn(console, "log")
+        .mockImplementation((...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        });
+      // 独立 handler + 独立端口：不与共享代理实例互扰
+      const handler = proxyModule.createRequestHandler({
+        allowAddress: () => true,
+      });
+      const srv = http.createServer(handler);
+      await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+      const { port } = srv.address() as AddressInfo;
+
+      try {
+        const sock = net.connect(port, "127.0.0.1");
+        const target = encodeURIComponent(`${baseA}/echo`);
+        // 声明 100 字节 body 只发 7 字节，然后断开：客户端中断在 body 上表现为
+        // close 而非 error——parseBody 必须靠 close-reject 收口
+        sock.write(
+          `POST /proxy?url=${target} HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${port}\r\n` +
+            `Content-Type: text/plain\r\n` +
+            `Content-Length: 100\r\n\r\n` +
+            "partial",
+        );
+        await new Promise((r) => setTimeout(r, 150));
+        sock.destroy();
+
+        // 修复语义：mid-body 断开后 parseBody 必须在窗口内 settle（挂起场景则
+        // 永无日志）。实测 Node v24 走 error("aborted") 路径为主，close-reject
+        // 是跨版本兜底（error 先到时为 no-op）；断言收口证据=外层 catch 的日志。
+        await waitFor(() => logs.some((l) => l.includes("FATAL ERROR")), 3000);
+        expect(
+          logs.some(
+            (l) =>
+              l.includes("aborted") ||
+              l.includes("client disconnected mid-body"),
+          ),
+        ).toBe(true);
+        // 收口后无未处理 error 杀进程（本用例能走完即证明）；写死连接由 res error
+        // 空监听吞掉
+      } finally {
+        srv.close();
+        logSpy.mockRestore();
+      }
     });
   });
 

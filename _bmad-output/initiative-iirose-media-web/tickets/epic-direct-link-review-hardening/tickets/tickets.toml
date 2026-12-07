@@ -49,3 +49,15 @@ after = [1, 2, 3]
 hitl = false
 risk = "low"
 refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "审查收尾两小修：cors 覆写白名单与代理 POST 断开收口"
+description = "2026-12-07 审查对账余留：getEffectiveCorsProxy 改为只认 SendFetch.cncors/malaysiacors 两个已知 SCF 地址（页面脚本运行期改写任意地址一律回默认，平台流量走静态常量本就免疫）；代理 parseBody 补 close-reject 使客户端 POST body 中断不再挂起到网关超时（外层 catch 收口、写死连接由 res error 空监听吞掉）。各配单测，云函数双节点重新部署。"
+verify = "单测：白名单三臂（已知 GZ/HK 荣誉、任意 URL 回退、无 window 回退）；POST body 中断后代理连接即断不挂起；npm test/build 全绿；双节点部署后 OPTIONS/HEAD/搜索回归正常。"
+covers = []
+after = [1, 2, 3, 4]
+hitl = false
+risk = "low"
+refine = true

@@ -3,6 +3,7 @@ import { SendFetch } from "../Api";
 import {
   buildCorsProxyUrl,
   createTimeoutSignal,
+  getEffectiveCorsProxy,
   isAbortLikeError,
   LIVE_STREAM_DEFAULT_DURATION,
   MAX_DIRECT_MEDIA_DURATION,
@@ -1537,6 +1538,36 @@ describe("直链探测共享底层工具", () => {
     expect(buildCorsProxyUrl("", "https://p.example/")).toBe(
       "https://p.example/",
     );
+  });
+
+  it("getEffectiveCorsProxy：只认 Environment 写入的两个已知 SCF 节点，页面脚本改写任意地址一律回不可变默认（审查 #10）", () => {
+    // 已知节点荣誉：香港（与默认值不同串，具判别力）
+    window.iirosemedia = { cors: SendFetch.malaysiacors };
+    expect(getEffectiveCorsProxy()).toBe(SendFetch.malaysiacors);
+
+    // 页面脚本运行期改写为任意（攻击者）地址：忽略，回退不可变默认
+    window.iirosemedia = { cors: "https://evil.example/proxy?url=" };
+    expect(getEffectiveCorsProxy()).toBe(SendFetch.cncors);
+
+    // 投毒变体：加载期覆写已被 SendFetch 的 static 块拷进 cors——回退绝不能落到它上
+    const savedCors = SendFetch.cors;
+    SendFetch.cors = "https://poisoned.example/proxy?url=";
+    try {
+      window.iirosemedia = { cors: "https://evil.example/proxy?url=" };
+      expect(getEffectiveCorsProxy()).toBe(SendFetch.cncors);
+    } finally {
+      SendFetch.cors = savedCors;
+    }
+
+    // 未设置 / cors 缺失 / window.iirosemedia 整个不存在：默认
+    window.iirosemedia = {};
+    expect(getEffectiveCorsProxy()).toBe(SendFetch.cncors);
+    delete (window as { iirosemedia?: unknown }).iirosemedia;
+    try {
+      expect(getEffectiveCorsProxy()).toBe(SendFetch.cncors);
+    } finally {
+      window.iirosemedia = { cors: SendFetch.cncors };
+    }
   });
 
   it("createTimeoutSignal：超时中止、外部信号联动，cleanup 清除定时器与外部监听", () => {

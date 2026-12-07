@@ -200,12 +200,16 @@ function setCors(res) {
 }
 
 // ================= body parser =================
+/** 导出仅供单测：close-reject 守卫的判别性用例需要直接驱动（2026-12-07 审查第 3 条） */
 function parseBody(req) {
   return new Promise((resolve, reject) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk.toString()));
     req.on("end", () => resolve(body));
     req.on("error", reject);
+    // 客户端在 body 上传中途断开表现为 close（而非 error）：也走 reject 收口，
+    // 正常完成后 reject 是 no-op（14.1 审查 deferred 项，2026-12-07 修复）
+    req.on("close", () => reject(new Error("client disconnected mid-body")));
   });
 }
 
@@ -305,9 +309,8 @@ async function handleRequest(req, res, policy) {
     // 客户端连接出错（含向已断开的连接写数据）：未处理的 error 事件会杀掉进程，先挂空监听。
     res.on("error", () => {});
     // 客户端在响应写完前断开时作废上游。作废钩子在链路建好后才赋值：POST 读 body 的 await
-    // 期间断开时还没有上游可作废，discardUpstream 仍为 null、此处不做任何事——parseBody
-    // 只在 end/error 时 settle，不监听 aborted/close，该断开不会让 await 返回（既有行为，
-    // 另行记录处理）。
+    // 期间断开时还没有上游可作废，discardUpstream 仍为 null、此处不做任何事——该断开由
+    // parseBody 的 close-reject 收口（error 路径先到时为 no-op），外层 catch 兜底。
     let discardUpstream = null;
     res.on("close", () => {
       if (res.writableEnded || !discardUpstream) return;
@@ -751,6 +754,7 @@ const requestHandler = createRequestHandler();
 exports.requestHandler = requestHandler;
 exports.createRequestHandler = createRequestHandler;
 exports.isBlockedAddress = isBlockedAddress;
+exports.parseBody = parseBody;
 exports.DEFAULT_RANGE_FALLBACK_MAX_BYTES = DEFAULT_RANGE_FALLBACK_MAX_BYTES;
 exports.MAX_ALLOWED_MAX_BYTES = MAX_ALLOWED_MAX_BYTES;
 exports.DEFAULT_BODY_MAX_BYTES = DEFAULT_BODY_MAX_BYTES;

@@ -384,11 +384,24 @@ export interface MediaProbeOptions {
   corsProxy?: string;
 }
 
+/**
+ * 代理基址白名单：只认 Environment 异步写入的两个已知 SCF 节点（2026-12-07 审查 #10）。
+ * 页面脚本运行期改写 `window.iirosemedia.cors` 为任意地址会被这里拦下、回退默认节点——
+ * 平台 API 流量走 `SendFetch` 静态常量本就免疫，此守卫覆盖直链探测这一唯一实时读取点。
+ */
+const TRUSTED_PROXY_URLS: ReadonlySet<string> = new Set([
+  SendFetch.cncors,
+  SendFetch.malaysiacors,
+]);
+
 export function getEffectiveCorsProxy(): string {
-  if (typeof window !== "undefined" && window.iirosemedia?.cors) {
-    return window.iirosemedia.cors;
-  }
-  return SendFetch.cors;
+  const override =
+    typeof window !== "undefined" ? window.iirosemedia?.cors : undefined;
+  return typeof override === "string" && TRUSTED_PROXY_URLS.has(override)
+    ? override
+    : // 回退用不可变的 cncors 常量而非 SendFetch.cors——后者的 static 块会把加载期
+      // 覆写原样拷入（对抗 #10 的投毒变体），回退到它等于落到投毒值上
+      SendFetch.cncors;
 }
 
 export function buildCorsProxyUrl(
