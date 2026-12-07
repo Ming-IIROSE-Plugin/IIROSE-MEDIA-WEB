@@ -72,7 +72,7 @@ context:
 - [x] `src/Api/corsAnywhereProxy.test.ts` -- 顶层 describe 新增：无上限 GET 大响应按 4 MiB 截断带 `X-Proxy-Truncated: 1` 且上游连接即断（用 `/over-4mb`）；慢滴 body 在 `slowProxy` 总时限到点回 504；**改钉** L1170「响应体慢不算超时」为新行为；新开 describe 覆盖客户端断开（client abort 后 `waitFor` 上游 `abortedPaths` 记录且 `infiniteStreamChunksSent` 停增、进程无未处理 error）；显式 maxBytes / HEAD / Range+200 三条回归用例各一（钉「不被新默认臂改变」） -- 闸门与守卫的证据
 - [x] `src/tools/parseMediaMetaData.test.ts` -- 「直链探测共享底层工具」新增 `buildCorsProxyUrl` 直接单测：带 `?url=` 基址追加 `&maxBytes=`；无 `?` 基址返回裸基址且 `not.toContain("maxBytes")`；不传 maxBytes 原样拼接 -- 钉住两臂行为
 - [x] `docs/deployment/tencent-cloud-functions.md` -- 截断 bullet 补默认 4 MiB 上限、时限 bullet 改「到响应体完成」；`direct-link-metadata-matrix.md` §4.3 时限句同步一行 -- 事实同步（归位留给 14.4）
-- [ ] 部署与实测 -- 门禁 `npx vitest run src/Api/corsAnywhereProxy.test.ts` 全绿后：推插件 → 双节点 `deploy_function_package.py` → 两节点各实测：无 maxBytes GET 大响应截断（`X-Proxy-Truncated: 1`）、慢滴端点（如 `httpbingo.org/drip?duration=25`）回 504、网易云与 B 站搜索直连代理仍 200 JSON -- 上线与回归
+- [x] 部署与实测 -- 门禁 `npx vitest run src/Api/corsAnywhereProxy.test.ts` 全绿后：推插件 → 双节点 `deploy_function_package.py` → 两节点各实测：无 maxBytes GET 大响应截断（`X-Proxy-Truncated: 1`）、慢滴端点（如 `httpbingo.org/drip?duration=25`）回 504、网易云与 B 站搜索直连代理仍 200 JSON -- 上线与回归
 
 **Acceptance Criteria:**
 
@@ -89,6 +89,9 @@ context:
 
 - 实现者报告：最终跳的 `settle()` 调用被移除（计划只写了「settle() 不清闹钟」）——否则闹钟回调的 `if (settled) return` 会让 504 在 body 阶段失效；body 阶段保持 `settled=false` 是闸门②生效的必要条件。测试端点 `/over-4mb` 改为 `res.write` 不 `end`（Content-Length 照声明）：保证截断销毁上游时「连接立即断」在 `abortedPaths` 里确定性可观测，测试内已注明原因。
 - 主会话（2026-12-07）：五个被改文件在 HEAD 存量 prettier-dirty，已按提交纪律先提 `style:` 纯重排提交（`602c8eda`）再叠功能改动，功能 diff 977→413 行。
+- 主会话（2026-12-07）：quick 审查 5 条（1 medium/3 low/1 false）已全部处置——patch 四项（settle 恢复清闹钟 + proxyRes 错误路径先 settle、客户端断开用例与 POST 注释改真、buildCorsProxyUrl 补畸形输入臂）由实现子代理完成并复验 1974/1974 全绿；POST body 阶段客户端断开的 parseBody 挂起（既有行为）记 deferred-work。
+- 主会话（2026-12-07）：双节点部署（GZ/HK 各 10,889 字节包、回读校验通过）后实测——① 截断：两节点均 200 + `X-Proxy-Truncated: 1`、body 恰 4,194,304、`X-Proxy-Content-Length` 透出真实大小（HK 对 30 MB 文件、GZ/HK 对 5.8 MB npmmirror 跳转后文件，顺带验证跳转跟随）；② 慢滴：公网慢滴端点（httpbingo duration/delay 上限 10s）与本机公网入站（腾讯侧被防火墙 DROP）均不可用，按计划 fallback 以「本地真实慢滴服务器 + 部署代码本地运行」端到端验证——20.0s 整点 504 `upstream headers timeout` 且上游连接销毁，另有 slowProxy 单测 6 连绿；③ 网易云：两节点 200 JSON 真实搜索结果；④ B 站 view：两节点 code 0（-404 样例为视频仅 CN 可见，直连同样 -404）。
+- 部署观察（记录，非缺陷）：GZ 函数 URL 网关有 10s 调用上限（慢速大文件回 433 `Invoking task timed out after 10 seconds`，改前全量缓冲必撞、改后 4 MiB 截断已收窄）；不可达上游约 5s 即回 504 `upstream timeout after 20000ms`（`setTimeout(20000)` 在连接挂起时的既有 Node 行为，destroy 路径本轮未动）。，已按提交纪律先提 `style:` 纯重排提交（`602c8eda`）再叠功能改动，功能 diff 977→413 行。
 
 ## Plan Change Log
 
