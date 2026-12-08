@@ -493,7 +493,7 @@ export class UrlExtractor {
 
   /**
    * FLV 发送前检查：宿站 flv.js 要求源站开跨域，且宿站对 `d: 0` 会立即停播。
-   * 判定顺序：超时 → 失效（仅 direct 确认）→ 没开跨域 → 读不到（双拒 / 经代理 404）→ 非法体（2xx 解不出 FLV）；
+   * 判定顺序：超时 → 失效（仅 direct 确认）→ 没开跨域 → 读不到（双拒 / 直连被拦后经代理任意非 2xx）→ 非法体（2xx 解不出 FLV）；
    * 检查通过时带回直连响应开头解出的时长/直播态（不再额外跑 `<video>` 探测）。
    */
   private static async checkFlvPlayable(
@@ -532,8 +532,9 @@ export class UrlExtractor {
     if (reach.corsBlocked) {
       return { stop: { isMedia: false, blocked: { reason: "cors" } } };
     }
-    // 读不到：直连与代理都拒绝（flv.js 同样读不到），或经代理拿到 404 / 410（geo-404 不再误判失效）
-    if (reach.unreadable || isGoneStatus(reach.httpStatus)) {
+    // 读不到：直连与代理都拒绝，或直连被拦后经代理拿到任意非 2xx（404/410 的 geo-404
+    // 不再误判失效，403/5xx 同为读不到——与 m3u8 半边对称，flv.js 同样读不到，照发必是 d:0 死点播）
+    if (reach.unreadable || reach.statusVia === "proxy") {
       return { stop: { isMedia: false, blocked: { reason: "unreadable" } } };
     }
     // 直连 2xx 但开头解不出合法 FLV：宿站 flv.js 播不了这个响应，不再按 d: 0 发出

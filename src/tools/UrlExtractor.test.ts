@@ -1420,21 +1420,27 @@ describe("Entry 9：房间里播不了的直链在探测结果里标出 blocked"
       }
     });
 
-    it("显式 .flv 直连被拦、代理 403（含拒绝内网地址）照发 d: 0；代理也 reject（双拒）按读不到拦下", async () => {
+    it("显式 .flv 直连被拦、代理 403（含拒绝内网地址）按读不到拦下（与 m3u8 对称）；代理也 reject（双拒）同样拦下", async () => {
       const fetchProxy403 = vi
         .fn()
         .mockRejectedValueOnce(blockedByBrowser())
         .mockImplementationOnce(() => Promise.resolve(mockResponse(403)));
       vi.stubGlobal("fetch", fetchProxy403);
-      const sent = await UrlExtractor.probeDirectMedia(explicitUrl);
-      expect(sent).toMatchObject({
-        isMedia: true,
-        duration: 0,
-        isLive: false,
-        format: "flv",
+      expect(await UrlExtractor.probeDirectMedia(explicitUrl)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
       });
-      expect(sent.blocked).toBeUndefined();
       expect(fetchProxy403).toHaveBeenCalledTimes(2);
+
+      const fetchProxy500 = vi
+        .fn()
+        .mockRejectedValueOnce(blockedByBrowser())
+        .mockImplementationOnce(() => Promise.resolve(mockResponse(500)));
+      vi.stubGlobal("fetch", fetchProxy500);
+      expect(await UrlExtractor.probeDirectMedia(explicitUrl)).toEqual({
+        isMedia: false,
+        blocked: { reason: "unreadable" },
+      });
 
       const fetchBothReject = vi
         .fn()

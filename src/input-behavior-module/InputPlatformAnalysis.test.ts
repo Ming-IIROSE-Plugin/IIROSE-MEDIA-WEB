@@ -1989,12 +1989,11 @@ describe("Entry 9 端到端：房间里播不了的直链在发送前拦下（�
       }
     });
 
-    it("显式 .flv 直连被拦、代理 403 照发 d: 0；代理也 reject（双拒）按读不到拦下", async () => {
+    it("显式 .flv 直连被拦、代理 403 按读不到拦下（与 m3u8 对称，flv.js 同样读不到、d:0 必秒停）；代理也 reject（双拒）同样拦下", async () => {
       const url = "https://media.example.org/live/concert.flv";
       net.direct(url, "blocked");
       net.proxy(url, { status: 403 });
-      const { event } = expectSent(await at(url));
-      expect(event).toMatchObject({ d: 0 });
+      expectBlocked(await at(url), UNREADABLE_NOTICE);
       expect(net.requests).toHaveLength(2);
 
       fresh();

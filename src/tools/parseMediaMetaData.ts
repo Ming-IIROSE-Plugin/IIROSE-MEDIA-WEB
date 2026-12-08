@@ -43,7 +43,7 @@ export interface MediaDurationProbeResult {
  * - `httpStatus`：直连拿到的状态码（拿到什么都原样带回），或直连被拦后代理回的非 2xx 状态码；
  * - `corsBlocked`：直连被拦、代理回了 2xx，即源站没开跨域；
  * - `unreadable`：读不到——直连与代理都拒绝（reject），或直连 2xx 但响应体读不出结论（不可流式读 / 读流中断），flv.js 同样读不到；
- * - `invalidBody`：直连 2xx 且字节解析判非 FLV（内容不是 FLV，含流结束时的不完整头），宿站 flv.js 播不了这个响应；
+ * - `invalidBody`：直连 2xx 且字节解析判非 FLV（连 9 字节签名都过不了才算非法体；签名已过、后续截断归 `unreadable` 读不到），宿站 flv.js 播不了这个响应；
  * - `duration` / `isLive`：直连拿到 2xx 合法 FLV 响应时，从开头 ≤16 KiB 的 AMF0 `onMetaData` 解出的点播时长（秒，已取整），或无有效时长时的直播兜底（21600s / `isLive: true`）。
  */
 export interface FlvReachabilityResult {
