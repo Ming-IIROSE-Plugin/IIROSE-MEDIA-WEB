@@ -1,10 +1,11 @@
 ---
 story: story-auto-playback-no-card
 date: 2026-11-01
-verdict: accepted-with-open-items
+verdict: accepted
 criteria: declared
 headless: false
 ---
+
 # 复盘：循环重播与收藏随机永不发点播卡片（spec-auto-playback-no-card）
 
 ## Epic summary
@@ -85,14 +86,23 @@ headless: false
 
 ## Follow-up（2026-11-02 执行）
 
-| #   | 项                    | 结果                                                                                                                                                        |
-| --- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | 课程分支补 `cardless` | 已修（`acaa6f0`）。`prepareAndSendMedia` 第 5 参传入 `options`；新增用例「课程分支不发卡」，把该行去掉会红                                                  |
-| 2   | 随机回读窗口          | 已改 20 秒（`a6073d4`），未照抄循环的 25 秒——随机提前 5 秒发出，队列里已等 5 秒。新增「15 秒仍等待」用例，窗口改回 10 秒会红                                |
-| 3   | 卡片缓存死代码        | 已删（`e15f622`）：`MediaPayloadHit` 只剩 `payload`，旧存档的 `card` 字段忽略并有用例                                                                       |
-| 4   | `cardless` 参数形状   | 已统一（`e15f622`）：`Platform.ts` 的 `AutoPlayOptions`，`MOD`/`VOD`/`playBiliPage`/`prepareAndSendMedia` 全用 options 对象                                 |
-| 5   | 脚本坑位写进 skill    | 已写（`acaa6f0` + 后续）：`iirose-plugin-verify` 增「运行时取数的两个硬坑」与「切宿站深色主题」两节                                                         |
-| 6   | 真机「连续 3 次」     | **部分**：收藏随机 3/3 通过（每轮只发 `&1`、0 卡片）；单曲循环未达成——所在房间 `seekDemandMedia` 不生效、点播按钮时灵时不灵，仅保留 1 次真机证据 + 单测保证 |
+| #   | 项                    | 结果                                                                                                                         |
+| --- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 1   | 课程分支补 `cardless` | 已修（`acaa6f0`）。`prepareAndSendMedia` 第 5 参传入 `options`；新增用例「课程分支不发卡」，把该行去掉会红                   |
+| 2   | 随机回读窗口          | 已改 20 秒（`a6073d4`），未照抄循环的 25 秒——随机提前 5 秒发出，队列里已等 5 秒。新增「15 秒仍等待」用例，窗口改回 10 秒会红 |
+| 3   | 卡片缓存死代码        | 已删（`e15f622`）：`MediaPayloadHit` 只剩 `payload`，旧存档的 `card` 字段忽略并有用例                                        |
+| 4   | `cardless` 参数形状   | 已统一（`e15f622`）：`Platform.ts` 的 `AutoPlayOptions`，`MOD`/`VOD`/`playBiliPage`/`prepareAndSendMedia` 全用 options 对象  |
+| 5   | 脚本坑位写进 skill    | 已写（`acaa6f0` + 后续）：`iirose-plugin-verify` 增「运行时取数的两个硬坑」与「切宿站深色主题」两节                          |
+| 6   | 真机「连续 3 次」     | **部分→已补齐（见下文 2026-12-08）**：2026-11-02 收藏随机 3/3 通过；2026-12-08 于 `Forestia` 补齐单曲循环 3/3 通过           |
+
+## Follow-up 2（2026-12-08 执行：单曲循环 3/3 真站补测）
+
+- **环境**：`Forestia`（`5b7ab839ad055`，`shareVideoRoom: true`，`announceMode: "card"`，非房管 `controlMode: "owner"`），测试曲目 `Big_Buck_Bunny_360_10s_1MB.mp4`（`10s`，`endWindow = 2.5s`）。
+- **单曲循环连续 3 次（CAP-1，均发 1 条 `&1`、0 条 `m__4`、聊天区新增 0 张卡片，每次进度归零重播）**：
+  1. **缓存报文末尾自然触发**：播至第 `8s`（`6,589 ms`）命中剩余窗口并重发 `&1`，`10.4s` 处从头续播（`cur: 0` / `video.currentTime: 0.01s`）。
+  2. **本人 `cut` 后重播**：公屏发送 `cut` 后 `261 ms` 触发 `replayAfterSelfCut` 重发 `&1`，`1.5s` 内从头续播（`cur: 0` / `0.04s`）。
+  3. **拖至结尾后重播**：调用宿站 `Utils.service.seekDemandMedia(10)` 跳至 `9s`（结尾前 1 秒），触发重发 `&1`，`9.6s` 后完整衔接从头续播（`cur: 0` / `0.21s`）。
+- **手动点播与收尾（CAP-3）**：保持单曲循环开启时 `@` 点播带封面 MP3 正常发出 `1` 张 `m__4` 卡片 + `1` 条 `&1` 并上屏；随后关闭单曲循环、`cut all` 清空队列并退回大厅 `5ce6a4b520a90`。至此本复盘 6 项 Follow-up 全部关闭，裁决升为 `accepted`。
 
 三个 open question 的结论：①课程收藏已按 `cardless` 修好，无需再从随机候选里排除；②随机窗口取 20 秒；③卡片缓存已删。
 
