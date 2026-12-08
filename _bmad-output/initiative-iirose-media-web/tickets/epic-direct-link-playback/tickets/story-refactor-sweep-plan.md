@@ -3,7 +3,7 @@ title: 'Epic 13 重构清扫：共享工具收口、边界单测补漏与文档�
 type: 'refactor'
 ticket: 6
 created: '2026-12-06'
-status: 'built'
+status: done
 baseline_revision: '07d5b8451b776ad236ab4e2f3a53ac79b42ef27f'
 route: 'full'
 route_source: 'auto'

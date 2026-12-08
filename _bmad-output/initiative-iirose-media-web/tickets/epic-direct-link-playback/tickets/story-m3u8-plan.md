@@ -3,7 +3,7 @@ title: '直链文本元数据提取与作者/码率/直播展示（用户输入�
 type: 'feature'
 ticket: 3
 created: '2026-11-26'
-status: 'built'
+status: done
 baseline_revision: 'ee52400a725cb577894d818cdd9ea66aba6fffa6'
 route: 'full'
 route_source: 'auto'

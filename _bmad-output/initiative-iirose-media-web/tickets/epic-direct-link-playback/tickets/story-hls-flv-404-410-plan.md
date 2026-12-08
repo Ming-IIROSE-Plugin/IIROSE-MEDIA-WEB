@@ -3,7 +3,7 @@ title: "房间里播不了的直链不再发出：无跨域 HLS / FLV 与已失�
 type: feature
 ticket: 9
 created: "2026-12-03"
-status: built
+status: done
 baseline_revision: "c7c70713a4e31540fec57d107b0f73f386a9aa34"
 route: full
 route_source: auto

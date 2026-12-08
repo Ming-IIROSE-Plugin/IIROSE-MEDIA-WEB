@@ -3,7 +3,7 @@ title: "直链发送前判定五项决策落地（FLV 非法体 / 双读不到 /
 type: feature
 ticket: 2
 created: "2026-12-07"
-status: built
+status: done
 baseline_revision: "692007af20f013f58dbceed4083b7029f3d2239f"
 route: full
 route_source: auto

@@ -3,7 +3,7 @@ title: "审查收尾两小修：cors 覆写白名单与代理 POST 断开收口"
 type: bugfix
 ticket: 5
 created: "2026-12-07"
-status: built
+status: done
 baseline_revision: "a3cce97a"
 route: oneshot
 route_source: auto

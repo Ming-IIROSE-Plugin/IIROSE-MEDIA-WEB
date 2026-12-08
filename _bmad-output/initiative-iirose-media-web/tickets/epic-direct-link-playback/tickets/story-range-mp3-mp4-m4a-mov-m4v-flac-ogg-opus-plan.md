@@ -3,7 +3,7 @@ title: '零依赖二进制容器 Range 元数据解析（MP3 / MP4 / M4A / MOV /
 type: 'feature'
 ticket: 4
 created: '2026-11-27'
-status: 'built'
+status: done
 baseline_revision: '06576f7978c8aa94c6a0b373cdd3873fcad7a67e'
 route: 'full'
 route_source: 'auto'

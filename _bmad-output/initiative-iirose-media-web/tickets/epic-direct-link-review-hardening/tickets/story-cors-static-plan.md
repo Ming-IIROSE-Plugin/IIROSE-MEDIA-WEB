@@ -3,7 +3,7 @@ title: "移除 SendFetch 加载期覆写拷贝：平台流量代理前缀不可�
 type: bugfix
 ticket: 6
 created: "2026-12-07"
-status: built
+status: done
 baseline_revision: "11ce9111"
 route: oneshot
 route_source: auto

@@ -3,7 +3,7 @@ title: "聊天卡片真预览图与音频内嵌封面提取（≤ 10 KiB WebP Da
 type: "feature"
 ticket: 7
 created: "2026-12-06"
-status: "built"
+status: done
 baseline_revision: "5dff5029cbbfaaf2407021a2eaf287b663ab8ab9"
 route: "full"
 route_source: "auto"

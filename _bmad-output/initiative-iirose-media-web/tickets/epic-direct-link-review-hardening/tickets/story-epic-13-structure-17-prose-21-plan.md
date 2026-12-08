@@ -3,7 +3,7 @@ title: "Epic 13 文档归位与行文统一（structure 17 条 + prose 21 条）
 type: chore
 ticket: 4
 created: "2026-12-07"
-status: built
+status: done
 baseline_revision: "967857d52310ecc637164361b0bc2c9576892cbb"
 route: full
 route_source: auto

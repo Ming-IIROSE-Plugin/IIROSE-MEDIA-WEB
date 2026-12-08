@@ -3,7 +3,7 @@ title: "CORS 代理韧性三件套与 buildCorsProxyUrl 两臂单测"
 type: feature
 ticket: 1
 created: "2026-12-07"
-status: built
+status: done
 baseline_revision: "6165c9b4ec4d5c9deb07787682c889f8d9c682f5"
 route: full
 route_source: auto

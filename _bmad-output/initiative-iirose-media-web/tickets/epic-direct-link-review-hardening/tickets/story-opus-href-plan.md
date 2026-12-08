@@ -3,7 +3,7 @@ title: "直链管线三类误伤小修（# 片段尾缀 / opus 尾缀映射 / �
 type: feature
 ticket: 3
 created: "2026-12-07"
-status: built
+status: done
 baseline_revision: "6f17ba2bc07ed419be67d8db5b47119a5c81fea2"
 route: full
 route_source: auto

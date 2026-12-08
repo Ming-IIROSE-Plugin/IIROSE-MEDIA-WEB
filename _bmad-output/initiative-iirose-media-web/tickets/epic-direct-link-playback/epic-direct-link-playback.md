@@ -10,7 +10,7 @@ companions:
   - _bmad-output/initiative-iirose-media-web/ux-media-desk/DESIGN.md
   - _bmad-output/initiative-iirose-media-web/ux-media-desk/EXPERIENCE.md
 after: []
-status: in-progress
+status: done
 refined: true
 risk: medium
 ---

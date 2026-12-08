@@ -3,7 +3,7 @@ title: '直链三态统一默认封面设计与接入（视频 / 音频 / 直播
 type: 'feature'
 ticket: 5
 created: '2026-11-27'
-status: 'built'
+status: done
 baseline_revision: '30c6629ae9877f5e4ba0caf93807ac8146fefcbf'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '直链探测加固、代理适配、时长与直播流修复及格式矩
 type: 'feature'
 ticket: 2
 created: '2026-11-25'
-status: 'built'
+status: done
 baseline_revision: '3027c3d8942b81cf14b76cc24d37b45c1ffb5b74'
 route: 'full'
 route_source: 'auto'

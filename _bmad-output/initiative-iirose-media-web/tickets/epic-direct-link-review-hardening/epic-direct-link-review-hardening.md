@@ -11,6 +11,7 @@ companions:
   - _bmad-output/initiative-iirose-media-web/tickets/epic-direct-link-playback/direct-link-metadata-matrix.md
   - _bmad-output/initiative-iirose-media-web/ux-media-desk/EXPERIENCE.md
 after: []
+status: done
 refined: true
 risk: medium
 ---

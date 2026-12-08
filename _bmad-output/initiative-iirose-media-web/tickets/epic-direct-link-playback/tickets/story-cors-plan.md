@@ -3,7 +3,7 @@ title: 'CORS 代理跟随跳转并拦截内网地址'
 type: feature
 ticket: 8
 created: '2026-12-03'
-status: built
+status: done
 baseline_revision: '0d11afc43473a69c125cde9b7944def066141775'
 route: full
 route_source: auto
