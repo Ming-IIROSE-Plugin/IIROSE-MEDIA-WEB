@@ -8,8 +8,85 @@ import {
   type BatchSendOutcome,
 } from "../../iirose_func/Socket/Announce";
 import { Media } from "../../iirose_func/Socket/Media";
-import { mergeLyrics } from "./lyrics";
+import { NetEaseSettings } from "../../settings/neteaseSettings/NetEaseSettings";
+import { fetchSyncedLyricFromLrcLib } from "./lrclib";
+import {
+  hasMeaningfulPlainLyrics,
+  hasTimedLyrics,
+  isInstrumentalPlaceholder,
+  isMissingLyricPlaceholder,
+  mergeLyrics,
+} from "./lyrics";
 import { DETAIL_CHUNK, millisOrZero, type SendSongsOptions } from "./shared";
+
+/**
+ * 解析单曲最终要发给宿站的歌词：
+ * 1. 关闭歌词：直接返回 `""`（不发歌词请求）
+ * 2. 网易云带有效时间轴（排除「纯音乐 / 暂无歌词」占位）：走规范化 + 合并
+ * 3. 网易云仅有纯文本无时间轴（如 Melanchoholic）、标记未收录或只有「暂无歌词」占位：
+ *    先向 LRCLIB 查询严格匹配的同步歌词；查不到时若有纯文本则按时长估算时间轴
+ */
+const resolveSongLyrics = async (
+  item: SongDetailSong,
+  durationSec: number,
+  signal: AbortSignal | undefined,
+  isCancelled: () => boolean,
+): Promise<string> => {
+  const lyricOption = NetEaseSettings.getNeteaseMusicSetting().lyricOption;
+  if (lyricOption === "off") return "";
+
+  const lyrdata = await NeteaseMusicAPI.getLyric(item.id, signal);
+  if (isCancelled() || !lyrdata || lyrdata.nolyric) return "";
+
+  const rawOriginal = lyrdata.lrc?.lyric ?? "";
+  const rawTranslated = lyrdata.tlyric?.lyric ?? "";
+
+  if (isInstrumentalPlaceholder(rawOriginal) && !hasMeaningfulPlainLyrics(rawTranslated)) {
+    return "";
+  }
+
+  const missingPlaceholder =
+    isMissingLyricPlaceholder(rawOriginal) && !hasMeaningfulPlainLyrics(rawTranslated);
+
+  if (
+    !missingPlaceholder &&
+    (hasTimedLyrics(rawOriginal) || hasTimedLyrics(rawTranslated))
+  ) {
+    return mergeLyrics(rawOriginal, rawTranslated, { durationSec, lyricOption });
+  }
+
+  const hasPlain = hasMeaningfulPlainLyrics(rawOriginal);
+  if (!hasPlain && !lyrdata.uncollected && !missingPlaceholder) {
+    return "";
+  }
+
+  const artists = (item.artists ?? [])
+    .map((artist) => artist?.name ?? "")
+    .filter(Boolean);
+  const syncedFallback = await fetchSyncedLyricFromLrcLib(
+    {
+      trackName: item.name ?? "",
+      artists,
+      albumName: item.album?.name,
+      durationSec,
+    },
+    signal,
+  );
+  if (isCancelled()) return "";
+
+  if (syncedFallback && hasTimedLyrics(syncedFallback)) {
+    return mergeLyrics(syncedFallback, rawTranslated, {
+      durationSec,
+      lyricOption,
+    });
+  }
+
+  if (hasPlain) {
+    return mergeLyrics(rawOriginal, rawTranslated, { durationSec, lyricOption });
+  }
+
+  return "";
+};
 
 /**
  * 边取边发并返回 `{ sent, reason }`：`sent` 不含无版权跳过与单项失败，
@@ -70,15 +147,15 @@ export const sendSongs = async (
         // playUrl = `https://v.iarc.top/?type=url&id=${item.id}#.mp3`;
         playUrl = `https://1309510434-1fsutl4dzp.ap-hongkong.tencentscf.com/musicstreamlink/?platform=netease&id=${item.id}&quality=320&vip=${Number.isFinite(item.fee) ? item.fee : 0}#.mp3`;
         //playUrl = `https://1309510434-k3dderqeb9.ap-guangzhou.tencentscf.com/musicstreamlink/?platform=netease&id=${item.id}&quality=320&vip=${item.fee}#.mp3`;
-        const lyrdata = await NeteaseMusicAPI.getLyric(item.id, signal);
+        // 残缺详情缺 duration：不能落成 NaN（报文里会变 null，房间进度条坏掉）
+        const durationSec = millisOrZero(item.duration) / 1000;
+        const lyric = await resolveSongLyrics(
+          item,
+          durationSec,
+          signal,
+          () => Boolean(batch?.cancelled),
+        );
 
-        let lyric = ``;
-
-        if (lyrdata && lyrdata.lrc && lyrdata.tlyric) {
-          lyric = mergeLyrics(lyrdata.lrc.lyric, lyrdata.tlyric.lyric);
-        } else if (lyrdata && lyrdata.lrc) {
-          lyric = lyrdata.lrc.lyric;
-        }
         const mediaData: MediaData = {
           type: "music",
           name: item.name,
@@ -87,8 +164,7 @@ export const sendSongs = async (
           cover: item.album?.picUrl ?? "",
           link: `https://music.163.com/#/song?id=${item.id}`,
           url: playUrl,
-          // 残缺详情缺 duration：不能落成 NaN（报文里会变 null，房间进度条坏掉）
-          duration: millisOrZero(item.duration) / 1000,
+          duration: durationSec,
           bitRate: 320,
           color: baseHex,
           lyrics: lyric,

@@ -25,6 +25,8 @@ interface Lyric {
   sgc: boolean;
   sfy: boolean;
   qfy: boolean;
+  nolyric?: boolean;
+  uncollected?: boolean;
   transUser: transUser;
   lyricUser: transUser;
   lrc: lrc | null; // 原版歌词
